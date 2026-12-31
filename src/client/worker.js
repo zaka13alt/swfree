@@ -1,9 +1,16 @@
 const WORKER_PRELUDE = `(function(){
-  var __id=0, __cbs={}, __buf=[], __ready=false;
+  var __id=0, __cbs={}, __wsMap={}, __buf=[], __ready=false;
   self.addEventListener("message", function(e){
     var d=e.data;
     if(d&&d.__swfw){
+      if(e.stopImmediatePropagation) e.stopImmediatePropagation();
       if(d.kind==="net-response"){ if(__cbs[d.id]){__cbs[d.id](d);delete __cbs[d.id];} return; }
+      if(d.kind==="ws-event"){
+        var wcb=__wsMap[d.id];
+        if(d.event==="close") delete __wsMap[d.id];
+        if(wcb) wcb(d);
+        return;
+      }
       if(d.kind==="load-source"){
         __ready=true;
         try{
@@ -17,19 +24,86 @@ const WORKER_PRELUDE = `(function(){
     }
     if(!__ready){ __buf.push({data:e.data,ports:e.ports}); if(e.stopImmediatePropagation) e.stopImmediatePropagation(); }
   });
-  function relay(url,opts){return new Promise(function(res,rej){var id=++__id;__cbs[id]=function(m){m.error?rej(new Error(m.error)):res(m);};self.postMessage({__swfw:1,kind:"net-request",id:id,url:url,opts:opts||{}});});}
+  function relay(url,opts,transfer){return new Promise(function(res,rej){var id=++__id;__cbs[id]=function(m){m.error?rej(new Error(m.error)):res(m);};self.postMessage({__swfw:1,kind:"net-request",id:id,url:url,opts:opts||{}},transfer||[]);});}
   var realFetch=self.fetch?self.fetch.bind(self):null;
+  var RealResponse=self.Response, RealRequest=self.Request;
+  function hdrList(h){var a=[];if(!h)return a;if(Array.isArray(h)){for(var i=0;i<h.length;i++)if(Array.isArray(h[i])&&h[i].length>=2)a.push([String(h[i][0]),String(h[i][1])]);return a;}if(typeof h.forEach==="function"){try{h.forEach(function(v,k){a.push([String(k),String(v)]);});return a;}catch(e){}}for(var k in h)if(Object.prototype.hasOwnProperty.call(h,k))a.push([String(k),String(h[k])]);return a;}
+  function cleanHdrs(raw){var drop={"content-encoding":1,"transfer-encoding":1,"connection":1,"set-cookie":1,"set-cookie2":1};var hasEnc=false;for(var i=0;i<(raw||[]).length;i++){var k=String(raw[i][0]).toLowerCase();if(k==="content-encoding"&&raw[i][1]&&String(raw[i][1]).toLowerCase()!=="identity")hasEnc=true;}var h=new Headers();for(var j=0;j<(raw||[]).length;j++){var lk=String(raw[j][0]).toLowerCase();if(drop[lk]||(hasEnc&&lk==="content-length"))continue;try{h.append(raw[j][0],raw[j][1]);}catch(e){}}return h;}
+  function mkLoc(base){var u;try{u=new URL(base);}catch(e){u={href:String(base||""),origin:"null",protocol:"",host:"",hostname:"",port:"",pathname:"",search:"",hash:""};}return {href:u.href,origin:u.origin,protocol:u.protocol,host:u.host,hostname:u.hostname,port:u.port,pathname:u.pathname,search:u.search,hash:u.hash,toString:function(){return u.href;}};}
   function __idbpfx(){try{return "swf:idb:"+new URL(self.__swfBase).origin+":";}catch(e){return "swf:idb:null:";}}
   var __realidb=self.indexedDB, __nsidb=__realidb?{open:function(n,v){return v===undefined?__realidb.open(__idbpfx()+n):__realidb.open(__idbpfx()+n,v);},deleteDatabase:function(n){return __realidb.deleteDatabase(__idbpfx()+n);},cmp:function(a,b){return __realidb.cmp(a,b);},databases:__realidb.databases?function(){var p=__idbpfx();return __realidb.databases().then(function(l){return (l||[]).filter(function(d){return d.name&&d.name.indexOf(p)===0;}).map(function(d){return {name:d.name.slice(p.length),version:d.version};});});}:undefined}:__realidb;
+  function resolveWs(u){try{var x=new URL(u,self.__swfBase);if(x.protocol==="http:")x.protocol="ws:";else if(x.protocol==="https:")x.protocol="wss:";return x.href;}catch(e){return String(u);}}
+  function makeProxyWS(){
+    var ET=self.EventTarget;
+    function PWS(url,protocols){
+      this._et=ET?new ET():null;
+      this.url=resolveWs(String(url));
+      this.readyState=0;this.bufferedAmount=0;this.protocol="";this.extensions="";this.binaryType="blob";
+      this.onopen=this.onmessage=this.onclose=this.onerror=null;
+      var selfWs=this, wid=++__id; this._wid=wid;
+      __wsMap[wid]=function(ev){
+        if(ev.event==="open"){selfWs.readyState=1;selfWs.protocol=ev.protocol||"";selfWs.extensions=ev.extensions||"";selfWs._fire("open");}
+        else if(ev.event==="message"){var data=ev.data;if(data instanceof ArrayBuffer&&selfWs.binaryType==="blob")data=new Blob([data]);selfWs._fire("message",{data:data});}
+        else if(ev.event==="close"){if(selfWs.readyState===3)return;selfWs.readyState=3;var c=typeof ev.code==="number"?ev.code:1006;selfWs._fire("close",{code:c,reason:ev.reason||"",wasClean:c===1000});}
+        else if(ev.event==="error"){selfWs._fire("error");}
+      };
+      self.postMessage({__swfw:1,kind:"ws-open",id:wid,url:this.url,protocols:protocols?[].concat(protocols):[]});
+    }
+    PWS.CONNECTING=0;PWS.OPEN=1;PWS.CLOSING=2;PWS.CLOSED=3;
+    PWS.prototype.CONNECTING=0;PWS.prototype.OPEN=1;PWS.prototype.CLOSING=2;PWS.prototype.CLOSED=3;
+    PWS.prototype.addEventListener=function(t,f,o){if(this._et)this._et.addEventListener(t,f,o);};
+    PWS.prototype.removeEventListener=function(t,f,o){if(this._et)this._et.removeEventListener(t,f,o);};
+    PWS.prototype.dispatchEvent=function(e){return this._et?this._et.dispatchEvent(e):false;};
+    PWS.prototype._fire=function(t,p){var e;if(t==="message"&&typeof MessageEvent==="function")e=new MessageEvent("message",{data:p&&p.data});else if(t==="close"&&typeof CloseEvent==="function")e=new CloseEvent("close",{code:(p&&p.code)||1000,reason:(p&&p.reason)||"",wasClean:Boolean(p&&p.wasClean)});else{e=new Event(t);if(p)Object.assign(e,p);}var h=this["on"+t];if(typeof h==="function")try{h.call(this,e);}catch(er){}this.dispatchEvent(e);};
+    PWS.prototype.send=function(data){
+      var wid=this._wid;
+      if(typeof data==="string"){self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:data});}
+      else if(data instanceof ArrayBuffer){var cp=data.slice(0);self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:cp},[cp]);}
+      else if(ArrayBuffer.isView(data)){var cp2=data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength);self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:cp2},[cp2]);}
+      else if(typeof Blob!=="undefined"&&data instanceof Blob){data.arrayBuffer().then(function(b){self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:b},[b]);});}
+      else{self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:String(data)});}
+    };
+    PWS.prototype.close=function(code,reason){if(this.readyState>=2)return;this.readyState=2;self.postMessage({__swfw:1,kind:"ws-close",id:this._wid,code:code,reason:reason});};
+    return PWS;
+  }
+  var __pws=makeProxyWS();
+  var __wloc=mkLoc(self.__swfBase);
   self.__$swf={
     resolve:function(u){try{return new URL(u, self.__swfBase).href;}catch(e){return u;}},
     indexedDB:__nsidb,
-    window:self, location:{href:self.__swfBase, toString:function(){return self.__swfBase;}},
-    fetch:function(input,init){var u=self.__$swf.resolve(typeof input==="string"?input:(input&&input.url));return relay(u,{method:(init&&init.method)||"GET"}).then(function(m){return new Response(m.body,{status:m.status,statusText:m.statusText,headers:m.headers});});},
+    window:self, location:__wloc,
+    fetch:function(input,init){
+      init=init||{};
+      var isReq=Boolean(RealRequest&&input instanceof RealRequest);
+      var raw=typeof input==="string"?input:isReq?input.url:(input&&input.url)||String(input);
+      if(/^(blob:|data:)/i.test(raw)&&realFetch)return realFetch(input,init);
+      var u=self.__$swf.resolve(raw);
+      if(/^(blob:|data:)/i.test(u)&&realFetch)return realFetch(u,init);
+      var method=String(init.method||(isReq&&input.method)||"GET").toUpperCase();
+      var hdrs=hdrList(init.headers!==undefined?init.headers:(isReq?input.headers:null));
+      var encP;
+      if(init.body!=null&&method!=="GET"&&method!=="HEAD"){
+        var rTmp=new RealResponse(init.body);
+        var ct=rTmp.headers.get("content-type");
+        if(ct&&!hdrs.some(function(p){return p[0].toLowerCase()==="content-type";}))hdrs.push(["content-type",ct]);
+        encP=rTmp.arrayBuffer();
+      }else if(isReq&&method!=="GET"&&method!=="HEAD"&&input.body!=null&&!input.bodyUsed){
+        encP=input.clone().arrayBuffer();
+      }else{encP=Promise.resolve(null);}
+      return encP.then(function(buf){
+        return relay(u,{method:method,headers:hdrs,body:buf,dest:"fetch"},buf instanceof ArrayBuffer?[buf]:[]);
+      }).then(function(m){
+        var nullBody=(m.status===101||m.status===204||m.status===205||m.status===304);
+        var safe=(m.status>=200&&m.status<=599)?m.status:200;
+        var resp=new RealResponse(nullBody?null:m.body,{status:safe,statusText:m.statusText||"",headers:cleanHdrs(m.headers)});
+        try{Object.defineProperty(resp,"url",{value:m.url||u});}catch(e){}
+        return resp;
+      });
+    },
     importScripts:function(){for(var i=0;i<arguments.length;i++){try{var x=new XMLHttpRequest();x.open("GET",self.__$swf.resolve(arguments[i]),false);x.send();(0,eval)(x.responseText);}catch(e){}}},
     js:function(c){return c;}, eval:function(c){return (0,eval)(c);}, Function:self.Function,
     postMessage:self.postMessage.bind(self), Worker:self.Worker, SharedWorker:self.SharedWorker,
-    WebSocket:self.WebSocket, EventSource:self.EventSource, XMLHttpRequest:self.XMLHttpRequest,
+    WebSocket:__pws, EventSource:self.EventSource, XMLHttpRequest:self.XMLHttpRequest,
     Request:(function(){var R=self.Request;if(!R)return R;return function(input,init){if(input instanceof R)return new R(input,init);var ref=String((input&&typeof input==="object"&&"url" in input)?input.url:input);return new R(/^(blob:|data:)/i.test(ref)?ref:self.__$swf.resolve(ref),init);};})(),
     loc:function(o){return o===self?self.__$swf.location:o.location;},
     setLoc:function(o,v){return o===self?v:(o.location=v);},
@@ -38,6 +112,7 @@ const WORKER_PRELUDE = `(function(){
     importFrom:function(b){return function(s){try{return import(new URL(s,b).href);}catch(e){return import(s);}};},
     parent:self, top:self, "import":function(s){return import(self.__$swf.resolve(s));}
   };
+  try{self.fetch=self.__$swf.fetch;self.WebSocket=__pws;}catch(e){}
 })();`;
 
 export function makeWorker(core, shared) {
@@ -46,26 +121,62 @@ export function makeWorker(core, shared) {
   if (!RealWorker) return RealWorker;
 
   const Ctor = function (scriptUrl, options) {
-    const abs = core.resolve(String(scriptUrl));
+    const rawStr = String(scriptUrl);
+    const isBlobOrData = /^(blob:|data:)/i.test(rawStr);
+    const abs = isBlobOrData ? rawStr : core.resolve(rawStr);
+    const baseUrl = isBlobOrData ? core.currentUrl() : abs;
     const isModule = !!(options && options.type === "module");
-    const blobUrl = buildBootstrapBlob(core, abs);
+    const blobUrl = buildBootstrapBlob(core, baseUrl);
     const w = new RealWorker(blobUrl, options);
     const target = shared ? w.port : w;
+    const wsConns = new Map();
     target.addEventListener("message", (e) => {
       const d = e.data;
-      if (!d || !d.__swfw || d.kind !== "net-request") return;
-      core.bridge.request(d.url, d.opts).then(
-        (res) => target.postMessage({ __swfw: 1, kind: "net-response", id: d.id, status: res.status, statusText: res.statusText, headers: res.headers, body: res.body }, res.body instanceof ArrayBuffer ? [res.body] : []),
-        (err) => target.postMessage({ __swfw: 1, kind: "net-response", id: d.id, error: String(err) })
-      );
+      if (!d || !d.__swfw) return;
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      if (d.kind === "net-request") {
+        core.bridge.request(d.url, d.opts || {}).then(
+          (res) => target.postMessage({ __swfw: 1, kind: "net-response", id: d.id, url: res.url, status: res.status, statusText: res.statusText, headers: res.headers, body: res.body }, res.body instanceof ArrayBuffer ? [res.body] : []),
+          (err) => target.postMessage({ __swfw: 1, kind: "net-response", id: d.id, error: String(err) })
+        );
+      } else if (d.kind === "ws-open") {
+        const wsHeaders = core.wsHeadersFor ? core.wsHeadersFor(d.url) : [];
+        const conn = core.bridge.wsOpen(d.url, d.protocols || [], wsHeaders, (ev) => {
+          if (ev.event === "close") wsConns.delete(d.id);
+          try {
+            const msg = Object.assign({ __swfw: 1, kind: "ws-event", id: d.id }, ev);
+            target.postMessage(msg, ev.data instanceof ArrayBuffer ? [ev.data] : []);
+          } catch {}
+        });
+        wsConns.set(d.id, conn);
+      } else if (d.kind === "ws-send") {
+        const conn = wsConns.get(d.id);
+        if (conn) conn.send(d.data);
+      } else if (d.kind === "ws-close") {
+        const conn = wsConns.get(d.id);
+        if (conn) { conn.close(d.code, d.reason); wsConns.delete(d.id); }
+      }
     });
+    if (!shared && typeof w.terminate === "function") {
+      const origTerm = w.terminate.bind(w);
+      w.terminate = () => {
+        for (const c of wsConns.values()) { try { c.close(1001, ""); } catch {} }
+        wsConns.clear();
+        try { win.URL.revokeObjectURL(blobUrl); } catch {}
+        return origTerm();
+      };
+    }
     if (shared && target.start) target.start();
     (async () => {
       let code = "";
       try {
-        code = await fetchText(core, abs);
-        code = await inlineImports(core, code, abs, 0);
-        code = core.rewrite(code);
+        if (isBlobOrData && core.realFetch) {
+          code = await core.realFetch(rawStr).then((r) => r.text());
+        } else {
+          code = await fetchText(core, abs);
+        }
+        code = await inlineImports(core, code, baseUrl, 0);
+        code = core.rewrite(code, { module: isModule, baseUrl });
       } catch {}
       try { target.postMessage({ __swfw: 1, kind: "load-source", code, module: isModule }); } catch {}
     })();

@@ -130,6 +130,21 @@ async function rawTransportCall(transport, { url, method = "GET", headers = [], 
   if (sendBody != null && !headers.some(([k]) => String(k).toLowerCase() === "content-length")) {
     reqHeaders = headers.concat([["content-length", String(sendBody.byteLength || 0)]]);
   }
+  const wantsHeaderObj = Boolean(transport && transport.client && typeof transport.client.fetch === "function");
+  let wireHeaders = reqHeaders;
+  if (wantsHeaderObj) {
+    const obj = {};
+    const seen = Object.create(null);
+    for (const [k, v] of reqHeaders) {
+      const key = String(k);
+      const val = String(v);
+      const low = key.toLowerCase();
+      const prevKey = seen[low];
+      if (prevKey !== undefined) obj[prevKey] += (low === "cookie" ? "; " : ", ") + val;
+      else { seen[low] = key; obj[key] = val; }
+    }
+    wireHeaders = obj;
+  }
   const remote = new URL(url);
   if (remote.protocol !== "http:" && remote.protocol !== "https:") {
     return { status: 0, statusText: "", headers: [], body: new ArrayBuffer(0), url: String(url), redirected: false };
@@ -141,14 +156,14 @@ async function rawTransportCall(transport, { url, method = "GET", headers = [], 
     for (let attempt = 0; ; attempt++) {
       if (signal && signal.aborted) throw new DOMException("The operation was aborted.", "AbortError");
       try {
-        res = await raceAbort(transport.request(remote, upper, sendBody, reqHeaders, signal), signal);
+        res = await raceAbort(transport.request(remote, upper, sendBody, wireHeaders, signal), signal);
         if (readBody) buf = await bodyToArrayBuffer(res.body, signal);
         break;
       } catch (err) {
         if (signal && signal.aborted) throw err;
         const msg = String((err && err.message) || err);
         const isConnectEof = /Error\(Connect,|tls handshake eof|GoAway\([^)]*NO_ERROR/i.test(msg);
-        const isReset = isIdempotent && /UnexpectedEof|connection reset|broken pipe|GoAway|Http2|rtls stream|stream failed|stream closed|stream reset|timed out/i.test(msg);
+        const isReset = isIdempotent && /UnexpectedEof|IncompleteMessage|SendRequest|connection reset|broken pipe|GoAway|Http2|rtls stream|stream failed|stream closed|stream reset|timed out/i.test(msg);
         if (attempt < 3 && (isConnectEof || isReset)) {
           await abortableSleep(150 * (attempt + 1) + Math.floor(Math.random() * 80), signal);
           continue;

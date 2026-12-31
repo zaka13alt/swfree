@@ -45,6 +45,20 @@ export function installStorage(core) {
   try { realIDB = win.indexedDB; } catch {}
 
   const JAR_KEY = "__swf_cookiejar_v1";
+  const PUBLIC_2LD = new Set([
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+    "com.br", "net.br", "org.br", "com.mx", "com.ar", "com.co",
+    "co.nz", "net.nz", "org.nz", "co.kr", "or.kr", "co.in", "net.in", "org.in",
+    "com.cn", "net.cn", "org.cn", "com.tw", "com.hk", "com.sg", "com.my",
+    "com.tr", "co.za", "co.il", "com.ua", "com.pl", "com.pk", "com.vn", "co.id",
+  ]);
+  function isValidCookieDomain(c) {
+    if (!c || !c.domain) return false;
+    if (c.hostOnly || c.domain === "localhost") return true;
+    return c.domain.includes(".") && !PUBLIC_2LD.has(c.domain);
+  }
 
   function cookieKey(c) { return c.name + "\0" + c.domain + "\0" + c.path; }
 
@@ -53,7 +67,7 @@ export function installStorage(core) {
       const raw = realLS && realLS.getItem(JAR_KEY);
       if (!raw) return { raw: "", list: [] };
       const arr = JSON.parse(raw);
-      return { raw, list: Array.isArray(arr) ? arr : [] };
+      return { raw, list: Array.isArray(arr) ? arr.filter(isValidCookieDomain) : [] };
     } catch { return { raw: "", list: [] }; }
   }
 
@@ -78,7 +92,7 @@ export function installStorage(core) {
           byKey.set(k, c);
         }
         for (const c of arr || []) {
-          if (!c || !c.name) continue;
+          if (!c || !c.name || !isValidCookieDomain(c)) continue;
           const exp = c.expiresAt == null ? Infinity : c.expiresAt;
           if (exp <= now) continue;
           const k = cookieKey(c);

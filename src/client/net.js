@@ -96,6 +96,15 @@ export function makeFetch(core) {
   };
 }
 
+function bindOnHandlers(target, types) {
+  for (const type of types) {
+    target.addEventListener(type, (e) => {
+      const h = target["on" + type];
+      if (typeof h === "function") h.call(target, e);
+    });
+  }
+}
+
 export function makeXHR(core) {
   const Base = core.realWindow.EventTarget;
   const UNSENT = 0, OPENED = 1, HEADERS_RECEIVED = 2, LOADING = 3, DONE = 4;
@@ -124,11 +133,11 @@ export function makeXHR(core) {
       this.onreadystatechange = null;
       this.onload = null;
       this.onerror = null;
+      this.onabort = null;
       this.onloadend = null;
+      bindOnHandlers(this, ["readystatechange", "load", "error", "abort", "loadend"]);
     }
     _emit(type) {
-      const h = this["on" + type];
-      if (typeof h === "function") h.call(this, new core.realWindow.Event(type));
       this.dispatchEvent(new core.realWindow.Event(type));
     }
     _set(state) { this.readyState = state; this._emit("readystatechange"); }
@@ -221,13 +230,23 @@ export function makeWebSocket(core) {
       this.extensions = "";
       this.binaryType = "blob";
       this.onopen = this.onmessage = this.onclose = this.onerror = null;
-      this._conn = core.bridge.wsOpen(this.url, protocols ? [].concat(protocols) : [], (ev) => this._on(ev));
+      bindOnHandlers(this, ["open", "message", "close", "error"]);
+      const wsHeaders = core.wsHeadersFor ? core.wsHeadersFor(this.url) : [];
+      this._conn = core.bridge.wsOpen(this.url, protocols ? [].concat(protocols) : [], wsHeaders, (ev) => this._on(ev));
     }
     _fire(type, props) {
-      const e = new core.realWindow.Event(type);
-      if (props) Object.assign(e, props);
-      const h = this["on" + type];
-      if (typeof h === "function") h.call(this, e);
+      const win = core.realWindow;
+      let e;
+      if (type === "message" && typeof win.MessageEvent === "function") {
+        let origin = "";
+        try { origin = new URL(this.url).origin; } catch {}
+        e = new win.MessageEvent("message", { data: props && props.data, origin });
+      } else if (type === "close" && typeof win.CloseEvent === "function") {
+        e = new win.CloseEvent("close", { code: (props && props.code) || 1000, reason: (props && props.reason) || "", wasClean: Boolean(props && props.wasClean) });
+      } else {
+        e = new win.Event(type);
+        if (props) Object.assign(e, props);
+      }
       this.dispatchEvent(e);
     }
     _on(ev) {
@@ -237,7 +256,12 @@ export function makeWebSocket(core) {
         if (data instanceof ArrayBuffer && this.binaryType === "blob") data = new core.realWindow.Blob([data]);
         this._fire("message", { data });
       }
-      else if (ev.event === "close") { this.readyState = CLOSED; this._fire("close", { code: ev.code, reason: ev.reason, wasClean: true }); }
+      else if (ev.event === "close") {
+        if (this.readyState === CLOSED) return;
+        this.readyState = CLOSED;
+        const code = typeof ev.code === "number" ? ev.code : 1006;
+        this._fire("close", { code, reason: ev.reason || "", wasClean: code === 1000 });
+      }
       else if (ev.event === "error") { this._fire("error"); }
     }
     send(data) {
@@ -264,6 +288,7 @@ export function makeEventSource(core) {
       this.url = core.resolve(String(url));
       this.readyState = 0;
       this.onopen = this.onmessage = this.onerror = null;
+      bindOnHandlers(this, ["open", "message", "error"]);
       this._start();
     }
     async _start() {
@@ -271,16 +296,15 @@ export function makeEventSource(core) {
         const res = await core.bridge.request(this.url, { method: "GET", headers: [["accept", "text/event-stream"]] });
         this.readyState = 1;
         const text = new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0)));
-        if (typeof this.onopen === "function") this.onopen(new core.realWindow.Event("open"));
+        this.dispatchEvent(new core.realWindow.Event("open"));
         for (const block of text.split(/\n\n/)) {
           const line = block.split(/\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
           if (!line) continue;
           const e = new core.realWindow.MessageEvent("message", { data: line });
-          if (typeof this.onmessage === "function") this.onmessage(e);
           this.dispatchEvent(e);
         }
       } catch {
-        if (typeof this.onerror === "function") this.onerror(new core.realWindow.Event("error"));
+        this.dispatchEvent(new core.realWindow.Event("error"));
       }
     }
     close() { this.readyState = 2; }

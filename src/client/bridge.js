@@ -130,12 +130,16 @@ export function makeBridge(win, port, secret) {
         post({ kind: "stream-request", id, url, method, headers, body }, transfer);
       });
     },
-    wsOpen(url, protocols, onEvent) {
+    wsOpen(url, protocols, headers, onEvent) {
+      if (typeof headers === "function") { onEvent = headers; headers = []; }
       const id = prefix + seq++;
       wsConns.set(id, onEvent);
-      post({ kind: "ws-open", id, url, protocols: protocols || [] });
+      post({ kind: "ws-open", id, url, protocols: protocols || [], headers: headers || [] });
       return {
-        send: (data) => post({ kind: "ws-send", id, data }, data instanceof ArrayBuffer ? [data] : []),
+        send: (data) => {
+          const out = data instanceof ArrayBuffer ? data.slice(0) : data;
+          post({ kind: "ws-send", id, data: out }, out instanceof ArrayBuffer ? [out] : []);
+        },
         close: (code, reason) => post({ kind: "ws-close", id, code, reason }),
       };
     },

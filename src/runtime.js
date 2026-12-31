@@ -55,6 +55,26 @@ export function boot() {
     return idx <= 0 ? "/" : pathname.slice(0, idx);
   }
 
+  const PUBLIC_2LD = new Set([
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+    "com.br", "net.br", "org.br", "com.mx", "com.ar", "com.co",
+    "co.nz", "net.nz", "org.nz", "co.kr", "or.kr", "co.in", "net.in", "org.in",
+    "com.cn", "net.cn", "org.cn", "com.tw", "com.hk", "com.sg", "com.my",
+    "com.tr", "co.za", "co.il", "com.ua", "com.pl", "com.pk", "com.vn", "co.id",
+  ]);
+  function isPublicSuffix(dom) {
+    if (!dom) return true;
+    if (dom === "localhost") return false;
+    if (!dom.includes(".")) return true;
+    return PUBLIC_2LD.has(dom);
+  }
+  function isValidCookieDomain(c) {
+    if (!c || !c.domain) return false;
+    return c.hostOnly ? true : !isPublicSuffix(c.domain);
+  }
+
   function domainMatches(reqHost, cookieDomain, hostOnly) {
     if (hostOnly) return reqHost === cookieDomain;
     return reqHost === cookieDomain || reqHost.endsWith("." + cookieDomain);
@@ -78,7 +98,7 @@ export function boot() {
       const now = Date.now();
       const loaded = core.storage.loadCookies();
       for (const c of loaded) {
-        if (!c || !c.name) continue;
+        if (!c || !c.name || !isValidCookieDomain(c)) continue;
         if (c.expiresAt == null) c.expiresAt = Infinity;
         if (c.expiresAt <= now) continue;
         const idx = cookies.findIndex((x) => x.name === c.name && x.domain === c.domain && x.path === c.path);
@@ -116,7 +136,7 @@ export function boot() {
       const av = aeq < 0 ? "" : attr.slice(aeq + 1).trim();
       if (ak === "domain" && av) {
         const cleanDom = av.replace(/^\.+/, "").toLowerCase();
-        if (!cleanDom || !domainMatches(reqHost, cleanDom, false)) return;
+        if (!cleanDom || isPublicSuffix(cleanDom) || !domainMatches(reqHost, cleanDom, false)) return;
         domain = cleanDom;
         hostOnly = false;
       } else if (ak === "path" && av && av[0] === "/") {
@@ -318,7 +338,7 @@ export function boot() {
   try {
     const now = Date.now();
     for (const c of core.storage.loadCookies()) {
-      if (!c || !c.name) continue;
+      if (!c || !c.name || !isValidCookieDomain(c)) continue;
       if (c.expiresAt == null) c.expiresAt = Infinity;
       if (c.expiresAt > now) cookies.push(c);
     }
@@ -351,6 +371,16 @@ export function boot() {
 
   core.getCookie = () => cookieHeaderFor(currentUrlVal, true);
   core.setCookie = (str) => storeCookie(str, currentUrlVal, false);
+  core.wsHeadersFor = (wsUrl) => {
+    const h = [["user-agent", SWF_UA]];
+    try {
+      const pu = new URL(currentUrlVal);
+      if (pu.protocol === "http:" || pu.protocol === "https:") h.push(["origin", pu.origin]);
+    } catch {}
+    const ck = cookieHeaderFor(wsUrl, false);
+    if (ck) h.push(["cookie", ck]);
+    return h;
+  };
 
   core.rewrite = (code, opts) => { try { return rewriteJs(code, opts); } catch { return code; } };
   core.rewriteCss = (css) => rewriteCss(css, core);
@@ -952,16 +982,42 @@ export function boot() {
     }
   } catch {}
 
+  let writeChain = Promise.resolve();
   function swfWrite() {
     const html = Array.prototype.join.call(arguments, "");
     if (!html) return;
     try {
+      const nav = committedNav;
       const parsed = rewriteHtmlDoc("<body>" + html + "</body>", core);
+      if (parsed.importmap) core.setImportMap(parsed.importmap);
       const body = win.document.body || win.document.documentElement;
       const src = parsed.doc.body || parsed.doc.documentElement;
-      while (src.firstChild) body.appendChild(win.document.importNode(src.firstChild, true));
-      core.processTree(body);
-      for (const s of parsed.scripts) runScript(s);
+      const nodes = Array.from(src.childNodes);
+      for (const child of nodes) {
+        const imported = win.document.importNode(child, true);
+        body.appendChild(imported);
+        if (imported.nodeType === 1) core.processTree(imported);
+      }
+      if (!parsed.scripts.length) return;
+      for (const s of parsed.scripts) {
+        if (s.external && s.src) {
+          if (s.module) s._modPrefetch = core.moduleBlobFor(core.resolve(s.src)).catch(() => null);
+          else s._prefetch = bridge.request(s.src, { dest: "script" }).catch(() => null);
+        }
+      }
+      const ordered = [];
+      for (const s of parsed.scripts) {
+        if (s.async && s.external) runScript(s, nav);
+        else ordered.push(s);
+      }
+      if (ordered.length) {
+        writeChain = writeChain.then(async () => {
+          for (const s of ordered) {
+            if (committedNav !== nav) return;
+            await runScript(s, nav);
+          }
+        }).catch(() => {});
+      }
     } catch {}
   }
   try {
@@ -969,6 +1025,7 @@ export function boot() {
     win.document.writeln = native.label(function writeln() { swfWrite(Array.prototype.join.call(arguments, "") + "\n"); }, "writeln");
   } catch {}
 
+  const childWs = new Map();
   realAEL("message", (e) => {
     const d = e.data;
     if (!d || d.__swf !== secret) return;
@@ -980,7 +1037,14 @@ export function boot() {
       else if (d.cmd === "reload") render(currentUrlVal, { replace: true });
       return;
     }
-    if (e.source === win.parent) return;
+    if (e.source === win.parent) {
+      if (d.kind === "ws-event" && childWs.has(d.id)) {
+        const target = childWs.get(d.id);
+        if (d.event === "close") childWs.delete(d.id);
+        try { target.postMessage(d, "*", d.data instanceof ArrayBuffer ? [d.data] : []); } catch {}
+      }
+      return;
+    }
     if (d.kind === "request") {
       bridge.request(d.url, { method: d.method, headers: d.headers, body: d.body, redirect: "manual" }).then(
         (res) => e.source.postMessage({ __swf: secret, kind: "response", id: d.id, status: res.status, statusText: res.statusText, headers: res.headers, body: res.body }, "*", res.body instanceof ArrayBuffer ? [res.body] : []),
@@ -991,6 +1055,14 @@ export function boot() {
       if (d.body instanceof ArrayBuffer) transfer.push(d.body);
       win.parent.postMessage(d, "*", transfer);
     } else if (d.kind === "abort") {
+      win.parent.postMessage(d, "*");
+    } else if (d.kind === "ws-open") {
+      childWs.set(d.id, e.source);
+      win.parent.postMessage(d, "*");
+    } else if (d.kind === "ws-send") {
+      win.parent.postMessage(d, "*", d.data instanceof ArrayBuffer ? [d.data] : []);
+    } else if (d.kind === "ws-close") {
+      childWs.delete(d.id);
       win.parent.postMessage(d, "*");
     }
   });

@@ -380,13 +380,18 @@ export function rewriteJs(code, opts = {}) {
 
   if (!edits.length) return code;
   edits.sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]) || (b[3] - a[3]));
-  let out = code;
+  const parts = [];
   let lastStart = Infinity;
+  let cursor = code.length;
   for (const [start, end, text] of edits) {
     if (end > lastStart) continue;
-    out = out.slice(0, start) + text + out.slice(end);
+    if (end < cursor) parts.push(code.slice(end, cursor));
+    parts.push(text);
+    cursor = start;
     lastStart = start;
   }
+  if (cursor > 0) parts.push(code.slice(0, cursor));
+  const out = parts.reverse().join("");
   if (!tryParse(out)) return code;
   return out;
 }

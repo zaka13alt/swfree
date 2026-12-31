@@ -11,6 +11,7 @@ const URL_ATTRS = {
 
 const AUTOLOAD = new Set(["img", "script", "link", "source", "video", "audio", "iframe", "embed", "track", "object", "image", "use", "input"]);
 const STRIP = ["integrity", "nonce", "crossorigin"];
+let sidSeq = 0;
 
 function parseMetaRefresh(content, core) {
   const s = String(content || "").trim();
@@ -32,7 +33,6 @@ export function rewriteHtmlDoc(html, core) {
   const scripts = [];
   const importmap = {};
   let metaRefresh = null;
-  let sidSeq = 0;
 
   for (const ns of doc.querySelectorAll("noscript")) {
     if (ns.firstElementChild) ns.textContent = ns.innerHTML;

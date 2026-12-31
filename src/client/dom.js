@@ -218,6 +218,7 @@ export function installDom(core) {
     if (!picked || !picked.url) { applyFn(""); return; }
     if (/^(data:|blob:)/i.test(picked.url)) { applyFn(rawStr); return; }
     const abs = core.resolve(picked.url);
+    mark(el, "__swfPickedSrcset", abs);
     const suffix = picked.x > 0 && picked.x !== 1 ? " " + picked.x + "x" : "";
     scheduleAssetLoad(el, () => {
       if (el.__swfRealSrcset !== rawStr) return;
@@ -718,7 +719,7 @@ export function installDom(core) {
       get() { return this.__swfRealSrcset != null ? this.__swfRealSrcset : d.get.call(this); },
       set(value) {
         const v = value == null ? "" : String(value);
-        if (!v || /^(data:|blob:)/i.test(v.trim())) { mark(this, "__swfRealSrcset", null); return d.set.call(this, value); }
+        if (!v || /^(data:|blob:)/i.test(v.trim())) { mark(this, "__swfRealSrcset", null); mark(this, "__swfPickedSrcset", null); return d.set.call(this, value); }
         applySrcsetBlob(this, v, (b) => d.set.call(this, b));
       },
     });
@@ -728,6 +729,67 @@ export function installDom(core) {
   defineUrlProp(win.HTMLImageElement && win.HTMLImageElement.prototype, "src", {});
   defineUrlProp(win.HTMLMediaElement && win.HTMLMediaElement.prototype, "src", {});
   defineUrlProp(win.HTMLSourceElement && win.HTMLSourceElement.prototype, "src", {});
+  function defineCurrentSrcProp(proto) {
+    if (!proto) return;
+    const d = win.Object.getOwnPropertyDescriptor(proto, "currentSrc");
+    if (!d || !d.get) return;
+    win.Object.defineProperty(proto, "currentSrc", {
+      configurable: true,
+      enumerable: d.enumerable,
+      get() {
+        const real = d.get.call(this);
+        if (real && /^blob:/i.test(real)) {
+          if (this.__swfPickedSrcset) return this.__swfPickedSrcset;
+          if (this.tagName === "IMG" && this.parentElement && this.parentElement.tagName === "PICTURE") {
+            for (const ch of this.parentElement.children) {
+              if (ch.tagName === "SOURCE" && ch.__swfPickedSrcset) return ch.__swfPickedSrcset;
+            }
+          }
+          if (this.__swfRealUrl) return this.__swfRealUrl;
+        }
+        return real;
+      },
+    });
+  }
+  defineCurrentSrcProp(win.HTMLImageElement && win.HTMLImageElement.prototype);
+  defineCurrentSrcProp(win.HTMLMediaElement && win.HTMLMediaElement.prototype);
+  if (win.HTMLFormElement && win.HTMLFormElement.prototype) {
+    const actDesc = win.Object.getOwnPropertyDescriptor(win.HTMLFormElement.prototype, "action");
+    if (actDesc && actDesc.get && actDesc.set) {
+      win.Object.defineProperty(win.HTMLFormElement.prototype, "action", {
+        configurable: true,
+        enumerable: actDesc.enumerable,
+        get() {
+          if (this.__swfRealAction != null) return this.__swfRealAction;
+          const da = realGetAttribute.call(this, "data-swf-action");
+          if (da != null) return da;
+          const raw = realGetAttribute.call(this, "action");
+          if (raw != null && raw !== "") return core.resolve(raw);
+          return core.currentUrl();
+        },
+        set(v) {
+          const s = v == null ? "" : String(v);
+          if (!s) {
+            mark(this, "__swfRealAction", null);
+            mark(this, "__swfRawAction", null);
+            try { realRemoveAttribute.call(this, "data-swf-action"); realRemoveAttribute.call(this, "action"); } catch {}
+            return;
+          }
+          if (/^(javascript:|mailto:|tel:|data:|blob:)/i.test(s)) {
+            mark(this, "__swfRealAction", null);
+            mark(this, "__swfRawAction", null);
+            try { realRemoveAttribute.call(this, "data-swf-action"); } catch {}
+            return actDesc.set.call(this, s);
+          }
+          const abs = core.resolve(s);
+          mark(this, "__swfRealAction", abs);
+          mark(this, "__swfRawAction", s);
+          realSetAttribute.call(this, "data-swf-action", abs);
+          try { realRemoveAttribute.call(this, "action"); } catch {}
+        },
+      });
+    }
+  }
   defineUrlProp(win.HTMLLinkElement && win.HTMLLinkElement.prototype, "href", { css: true });
   if (win.HTMLLinkElement && win.HTMLLinkElement.prototype) {
     const relDesc = win.Object.getOwnPropertyDescriptor(win.HTMLLinkElement.prototype, "rel");
@@ -856,7 +918,12 @@ export function installDom(core) {
     const tag = this.tagName && this.tagName.toLowerCase();
     if (n === "src" && SRC_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
     else if (n === "srcdoc" && tag === "iframe") { mark(this, "__swfRawSrcdoc", null); }
-    else if (n === "srcset" && (tag === "img" || tag === "source")) { mark(this, "__swfRealSrcset", null); }
+    else if (n === "srcset" && (tag === "img" || tag === "source")) { mark(this, "__swfRealSrcset", null); mark(this, "__swfPickedSrcset", null); }
+    else if (n === "action" && tag === "form") {
+      mark(this, "__swfRealAction", null);
+      mark(this, "__swfRawAction", null);
+      try { realRemoveAttribute.call(this, "data-swf-action"); } catch {}
+    }
     else if (n === "loading" && tag === "img") { flushLazy(this); }
     else if ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
     else if (n === "href" && (tag === "a" || tag === "area")) {
@@ -873,6 +940,12 @@ export function installDom(core) {
     if (n === "src" && SRC_TAGS.has(tag) && (this.__swfRawUrl != null || this.__swfRealUrl != null)) return this.__swfRawUrl != null ? this.__swfRawUrl : this.__swfRealUrl;
     if (n === "srcdoc" && tag === "iframe" && this.__swfRawSrcdoc != null) return this.__swfRawSrcdoc;
     if (n === "srcset" && (tag === "img" || tag === "source") && this.__swfRealSrcset != null) return this.__swfRealSrcset;
+    if (n === "action" && tag === "form") {
+      if (this.__swfRawAction != null) return this.__swfRawAction;
+      if (this.__swfRealAction != null) return this.__swfRealAction;
+      const da = realGetAttribute.call(this, "data-swf-action");
+      if (da != null) return da;
+    }
     if ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag) && (this.__swfRawUrl != null || this.__swfRealUrl != null)) return this.__swfRawUrl != null ? this.__swfRawUrl : this.__swfRealUrl;
     if (n === "href" && (tag === "a" || tag === "area")) {
       const rawH = this.__swfRawHref != null ? this.__swfRawHref : realGetAttribute.call(this, "data-swf-raw-href");
@@ -928,9 +1001,24 @@ export function installDom(core) {
       }
       return;
     }
+    if (tag === "form" && n === "action") {
+      if (!strVal || /^(javascript:|mailto:|tel:|data:|blob:)/i.test(strVal)) {
+        mark(this, "__swfRealAction", null);
+        mark(this, "__swfRawAction", null);
+        try { realRemoveAttribute.call(this, "data-swf-action"); } catch {}
+        return realSetAttribute.call(this, name, value);
+      }
+      const abs = core.resolve(strVal);
+      mark(this, "__swfRealAction", abs);
+      mark(this, "__swfRawAction", strVal);
+      realSetAttribute.call(this, "data-swf-action", abs);
+      try { realRemoveAttribute.call(this, "action"); } catch {}
+      return;
+    }
     if (n === "srcset" && (tag === "img" || tag === "source")) {
       if (!strVal || /^(data:|blob:)/i.test(strVal.trim())) {
         mark(this, "__swfRealSrcset", null);
+        mark(this, "__swfPickedSrcset", null);
         return realSetAttribute.call(this, name, value);
       }
       applySrcsetBlob(this, strVal, (b) => realSetAttribute.call(this, name, b));

@@ -259,18 +259,51 @@ export class Frame {
   }
 
   _serveWs(d, source) {
-    const post = (event, extra) => source.postMessage(Object.assign({ __swf: this.secret, kind: "ws-event", id: d.id, event }, extra), "*", extra && extra.data instanceof ArrayBuffer ? [extra.data] : []);
+    let closed = false;
+    const post = (event, extra) => {
+      try {
+        const msg = Object.assign({ __swf: this.secret, kind: "ws-event", id: d.id, event }, extra);
+        let transfer = [];
+        if (msg.data != null && typeof msg.data !== "string") {
+          msg.data = toOwnedBuffer(msg.data);
+          transfer = [msg.data];
+        }
+        source.postMessage(msg, "*", transfer);
+      } catch {}
+    };
+    const emitClose = (code, reason) => {
+      if (closed) return;
+      closed = true;
+      this._ws.delete(d.id);
+      post("close", { code: typeof code === "number" ? code : 1006, reason: reason || "" });
+    };
     try {
+      let opened = false;
+      const hdrObj = {};
+      for (const pair of d.headers || []) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const k = String(pair[0]), v = String(pair[1]);
+        const lk = k.toLowerCase();
+        if (lk === "origin") hdrObj.Origin = v;
+        else if (lk === "user-agent") hdrObj["User-Agent"] = v;
+        else if (lk === "cookie") hdrObj.Cookie = hdrObj.Cookie ? (hdrObj.Cookie + "; " + v) : v;
+        else hdrObj[k] = hdrObj[k] ? (hdrObj[k] + ", " + v) : v;
+      }
       const [send, close] = this.transport.connect(
-        new URL(d.url), d.protocols || [], [],
-        (protocol, extensions) => post("open", { protocol, extensions }),
-        (data) => post("message", { data }),
-        (code, reason) => { post("close", { code, reason }); this._ws.delete(d.id); },
-        (error) => post("error", { error })
+        new URL(d.url), d.protocols || [], hdrObj,
+        (protocol, extensions) => { if (!closed) { opened = true; post("open", { protocol, extensions }); } },
+        (data) => { if (!closed) post("message", { data }); },
+        (code, reason) => emitClose(code, reason),
+        (error) => {
+          if (closed) return;
+          post("error", { error: String((error && error.message) || error || "ws error") });
+          if (!opened) setTimeout(() => { if (!closed && !opened) emitClose(1006, ""); }, 50);
+        }
       );
       this._ws.set(d.id, { send, close });
     } catch (err) {
-      post("error", { error: String(err) });
+      post("error", { error: String((err && err.message) || err) });
+      emitClose(1006, "");
     }
   }
 }
