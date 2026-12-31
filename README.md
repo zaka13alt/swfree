@@ -1,48 +1,36 @@
 # swfree
 
-A service-worker-free web proxy. It rewrites a page's JavaScript with an [acorn](https://github.com/acornjs/acorn) AST pass and installs in-frame API shims, so it proxies without a `ServiceWorker` and without a WASM rewriter. Transports plug in through the [`proxy-transports`](https://www.npmjs.com/package/@mercuryworkshop/proxy-transports) interface, and it exposes a small Scramjet-style frame API.
+A web proxy that runs without a service worker.
 
-> ## ⚠️ Alpha
-> swfree is **early alpha**. It is a from-scratch experiment and **most real websites will not work yet** — expect broken layouts, failed logins, dead scripts, and sites that render blank. Simple and static pages work best. Do not rely on it for anything. Interfaces will change without notice.
+swfree rewrites each page's JavaScript with an [acorn](https://github.com/acornjs/acorn) AST pass and shims browser APIs inside the frame, so it needs neither a `ServiceWorker` nor a WASM rewriter. It works with any [`proxy-transports`](https://www.npmjs.com/package/@mercuryworkshop/proxy-transports) transport and has a small, Scramjet-style frame API.
 
-## Live demo
+### **[Try the live demo →](https://swfree.zaka13.com/)**
 
-A hosted instance runs at **<https://swfree.zaka13.com/>** — type a URL and press Enter. It uses [`rtls`](https://github.com/zaka13alt/rtls) over Wisp — a Rust/BoringSSL transport that emits a real **Chrome JA4 + HTTP/2 fingerprint**, so TLS-fingerprinting sites don't bail — no service worker. It's a best-effort alpha demo: it may be slow, break on many sites, or go down. Please don't abuse it.
+> [!WARNING]
+> **swfree is early alpha, and some websites don't work yet.** You should expect broken layouts, failed logins, dead scripts, and blank pages. Simple, static pages work best. Don't rely on it for anything; interfaces will change without notice.
 
-## Why no service worker
-
-Service workers are easy to detect, get unregistered by some filters, and need a secure context + scope gymnastics. swfree does all of its work inside the page:
-
-- The **parent page** holds the transport and the frame API.
-- The proxied page lives in a `blob:` **iframe**. Its injected runtime asks the parent for bytes over `postMessage` (transferring `ArrayBuffer`s), so every blob URL it creates belongs to the frame's own origin.
-- All rewriting (HTML, CSS, and acorn JS) happens in-frame.
+**Contents:** [Quick start](#quick-start) · [Usage](#usage) · [How it works](#how-it-works) · [Service worker emulation](#service-worker-emulation-experimental) · [Limitations](#known-limitations) · [Development](#development)
 
 ## Quick start
 
 ```bash
 npm install
-npm run build        # -> dist/swfree.js  (single file)
-node server.mjs      # demo server on http://localhost:8080
+npm run build      # bundles to dist/swfree.js
+node server.mjs    # http://localhost:8080
 ```
 
-Open <http://localhost:8080>, type a URL, press Enter.
+Open <http://localhost:8080>, type a URL, and press Enter.
 
-### Demo server
-
-`server.mjs` serves the example and `dist/`, and runs a **Wisp server** ([`@mercuryworkshop/wisp-js`](https://www.npmjs.com/package/@mercuryworkshop/wisp-js)) at `ws(s)://<host>/wisp/`. The example (`example/index.html`) loads [`rtls`](https://github.com/zaka13alt/rtls) as an ES module from jsDelivr (the `.wasm` auto-resolves alongside it) and talks to that endpoint, so the demo does real **Chrome-TLS + HTTP/2 over Wisp** — the handshake runs client-side in BoringSSL/wasm, so the JA4/H2 fingerprint is Chrome's regardless of the exit IP, no service worker involved.
+To change the port or bind address:
 
 ```bash
-node server.mjs 8080            # port (default 8080)
-node server.mjs 8080 127.0.0.1  # port + bind host
+node server.mjs 8080 127.0.0.1    # port, host
 ```
 
-It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target server-side; status + headers travel in `x-swf-*` response headers). The example falls back to this `serverTransport()` only if rtls can't start. The status chip shows which transport is live (`rtls` or `relay`).
+> [!CAUTION]
+> The demo server is an **open relay**: its `/wisp/` and `/__fetch` endpoints proxy any URL for any caller. This means anyone can visit and use the demo server.
 
-> Both the Wisp endpoint and the `/__fetch` relay are **dev-only open relays**: they will proxy any URL for any caller. Do not leave them exposed on a public host.
-
-## Using a real transport
-
-swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (rtls / epoxy / libcurl over Wisp). The demo uses [`rtls`](https://github.com/zaka13alt/rtls) for a real Chrome TLS/H2 fingerprint:
+## Usage
 
 ```js
 import { createFrame } from "swfree";
@@ -50,12 +38,39 @@ import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/
 
 const transport = new RtlsTransport({ wisp: "wss://your-wisp-server/wisp/" });
 const frame = createFrame(document.getElementById("view"), { transport });
+
+frame.on("navigate", (url, title) => { /* update your address bar */ });
 frame.go("https://example.com");
 ```
 
-The built-in `fetchTransport()` is itself a `ProxyTransport` over `window.fetch` (useful for same-origin / CORS-enabled targets and tests). The default when no transport is passed is `fetchTransport()`.
+### `createFrame(target, options)`
 
-### The interface swfree builds against
+`target` is either an `<iframe>` to adopt or a container to append a new one to.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `transport` | `fetchTransport()` | Any `ProxyTransport` |
+| `emulateServiceWorker` | `false` | Turns on [service worker emulation](#service-worker-emulation-experimental) |
+
+The returned frame has:
+
+| Member | Description |
+| --- | --- |
+| `go(url)` | Navigate to a URL |
+| `back()`, `forward()`, `reload()` | History controls |
+| `on("navigate", (url, title) => …)` | Called on navigation |
+| `frame` | The underlying `<iframe>` |
+| `destroy()` | Tear down the frame |
+
+### Transports
+
+Any `proxy-transports` transport works, including rtls, epoxy, and libcurl over Wisp.
+
+- **[`rtls`](https://github.com/zaka13alt/rtls)** is what the demo uses. It runs the TLS handshake client-side in BoringSSL/WASM and emits a real Chrome JA4 and HTTP/2 fingerprint, so sites that fingerprint TLS see Chrome whatever the exit IP.
+- **`fetchTransport()`** is built in and wraps `window.fetch`. It's useful for tests and for same-origin or CORS-enabled targets.
+
+<details>
+<summary>The <code>ProxyTransport</code> interface</summary>
 
 ```ts
 interface ProxyTransport {
@@ -66,68 +81,100 @@ interface ProxyTransport {
 }
 ```
 
-## Frame API
+</details>
 
-```js
-const frame = createFrame(target, { transport });
-// target: an <iframe> to adopt, or a container to append a new one to.
-// opts: { transport, emulateServiceWorker }  // see "Service worker emulation"
+## How it works
 
-frame.go(url);        // navigate
-frame.back();
-frame.forward();
-frame.reload();
-frame.on("navigate", (url, title) => { /* address bar */ });
-frame.frame;          // the underlying <iframe>
-frame.destroy();
-```
+Service workers are easy to detect, get unregistered by some filters, and need a secure context and careful scoping. swfree does everything inside the page instead:
 
-## What it does today
+1. The **parent page** holds the transport and the frame API.
+2. The **proxied page** runs in a `blob:` iframe with an injected runtime.
+3. The runtime asks the parent for bytes over `postMessage`, transferring `ArrayBuffer`s. Every blob URL it creates therefore belongs to the frame's own origin.
+4. HTML, CSS, and JavaScript are all rewritten **in the frame**.
 
-- Acorn JS rewrite (scope-aware) of `location`, `window`/`self`/`globalThis`/`top`/`parent`, `history`, `postMessage`, `eval` (kept as direct eval, arg rewritten), `new Function`, dynamic `import()`, `fetch`/`XMLHttpRequest`/`WebSocket`/`EventSource`/`Worker`/`SharedWorker`/`importScripts`.
-- `$sf` shims: a `location` proxy that reports the **proxied** URL, window/document proxies, and `fetch`/XHR/WebSocket/EventSource/history over the transport bridge.
-- **Per-origin storage isolation:** `localStorage`, `sessionStorage`, and `IndexedDB` are namespaced by the *proxied* site's origin (backed by the real stores with a `swf:…:<origin>:` prefix), so sites don't collide or leak into each other or the host page; and a persistent cookie jar (domain/path/secure/httpOnly/expiry aware) is kept across reloads. Workers and the emulated SW share the same per-origin IDB namespace as their page.
-- HTML + CSS rewriting, resource blobbing through the transport, and a `MutationObserver` for dynamically-inserted nodes.
-- Links are neutralized to `javascript:void(0)` with the real target stashed on `data-swf-href`, so a missed click (or middle-click / open-in-new-tab) can't reach the real origin; navigation is driven from the stash.
-- **Shadow DOM:** `attachShadow` is hooked so links/resources inside shadow trees (including `mode:"closed"`, e.g. Reddit's `shreddit-*` Lit components) are processed and observed, with a per-root capture-phase click handler — because `composedPath()` is redacted for closed roots at document-level listeners, clicks must be caught from inside the tree.
-- A FOUC guard that keeps the page hidden until stylesheets apply.
-- Native-hiding of the `$sf` internals (`toString`, enumeration) so bot/anti-proxy checks see less.
+### What's supported
 
-## Service worker emulation (experimental, opt-in)
+- **JavaScript:** scope-aware rewriting of:
+  - globals: `location`, `window`, `self`, `globalThis`, `top`, `parent`, `history`, `postMessage`
+  - dynamic code: `eval` (still a direct eval), `new Function`, `import()`
+  - network and workers: `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `Worker`, `SharedWorker`, `importScripts`
+- **API shims:** `location` reports the proxied URL, `window` and `document` are proxied, and network calls go through the transport.
+- **Storage:** `localStorage`, `sessionStorage`, and `IndexedDB` are namespaced by the proxied site's origin, and workers share their page's IndexedDB namespace. Cookies persist across reloads and respect domain, path, secure, httpOnly, and expiry.
+- **HTML and CSS:** resources load through the transport as blobs, and a `MutationObserver` handles nodes added later. The page stays hidden until its stylesheets apply, to avoid a flash of unstyled content.
+- **Links:** `href`s become `javascript:void(0)`, with the real target kept in `data-swf-href`. A missed click, middle-click, or "open in new tab" can't reach the real origin.
+- **Shadow DOM:** links and resources inside shadow trees are handled, including `mode: "closed"` ones such as Reddit's `shreddit-*` components.
+- **Detection resistance:** swfree's internals are hidden from `toString` and enumeration, so anti-proxy checks see less.
 
-swfree deliberately registers no `ServiceWorker`. By default `navigator.serviceWorker.register()` resolves to an inert stub, which is enough for most sites but breaks ones that *hard-gate* on a working SW (offline-first PWAs, some auth/precache flows).
+## Service worker emulation (experimental)
 
-Pass `emulateServiceWorker: true` to `createFrame` (the demo exposes it as `?swemu=1`) to turn on a fake SW: the registered script (with its `importScripts` deps inlined through the transport) is run in a real `Worker` (its own realm), and given a `ServiceWorkerGlobalScope`-ish environment — `install`/`activate`/`fetch`/`message` events, `caches`/`CacheStorage` (with `ignoreSearch`), `clients` (with working `postMessage` back to the page), `registration` + `navigationPreload` state, `skipWaiting`. Page `fetch()` **and** `XMLHttpRequest` for `GET`/`HEAD` are dispatched to the worker's `fetch` handlers first; if one calls `respondWith`, that response is used, otherwise the request falls through to the normal transport.
+By default, `navigator.serviceWorker.register()` resolves to an inert stub. That's enough for most sites, but it breaks those that require a working service worker, such as offline-first PWAs and some auth flows.
+
+For those, turn on emulation:
 
 ```js
 const frame = createFrame(target, { transport, emulateServiceWorker: true });
 ```
 
-> **⚠️ May be unstable.** Response bodies cross the worker boundary buffered (not streamed), so media/range responses from the SW won't seek; top-level navigation doesn't fire a SW `fetch` event; `importScripts` is inlined only for static string literals (dynamic/runtime calls are best-effort sync-XHR); the SW's `caches` live in-memory for the worker's lifetime (not persisted to disk); and heavy `install` precaches are slow over the tunnel. It makes many SW-dependent sites work; it is not a spec-complete service worker. Off by default.
+In the demo, add `?swemu=1` to the URL.
 
-## Known limitations (alpha)
+The site's service worker script then runs in a real `Worker` with an emulated service worker environment:
+
+- `install`, `activate`, `fetch`, and `message` events
+- `caches`, including `ignoreSearch`
+- `clients`, with `postMessage` back to the page
+- `registration`, `navigationPreload` state, and `skipWaiting`
+
+`GET` and `HEAD` requests made with `fetch()` or `XMLHttpRequest` go to the worker's `fetch` handlers first. If none calls `respondWith`, the request falls through to the transport.
+
+This is not a spec-complete service worker, and it may be unstable:
+
+- Responses are buffered, not streamed, so media served by the worker can't seek.
+- Top-level navigation doesn't fire a `fetch` event.
+- `importScripts` is inlined only for static string literals. Dynamic calls are best-effort, using synchronous XHR.
+- `caches` live in memory and are lost when the worker ends.
+- Large `install` precaches are slow over the tunnel.
+
+## Known limitations
+
+**Sites**
 
 - Many dynamic, login-heavy, or framework-heavy sites break.
-- WebSockets relay through transports whose `connect()` is implemented (epoxy does); the `/__fetch` relay fallback does not.
-- Worker/`importScripts` initial script loads are synchronous and limited; nested workers are incomplete.
-- CSS `url()` is rewritten to absolute, not always blobbed.
-- `EventSource` is a non-streaming best-effort.
-- ES module graphs are resolved (relative + import-map specifiers, built as blobs), **except circular / self-imports** — a webpack live-binding pattern (`import * as x from "./self.js"`) can't be satisfied by blob URLs without a service worker, so that one module edge fails (the rest of the page still loads).
-- Anti-bot sites (reddit, stackoverflow, …) may 403/406 the datacenter/VPN exit IP of whatever transport you use — that's IP reputation, not swfree.
+- Sites with anti-bot checks (Reddit, Stack Overflow, …) may return 403 or 406 because of your transport's exit IP. That's IP reputation, not swfree.
 
-## Build
+**Web platform**
 
-`npm run build` bundles everything (including the in-frame runtime, which is embedded as a string) into a single `dist/swfree.js` via esbuild.
+- **ES modules:** circular and self-imports fail, because blob URLs can't express them without a service worker. The rest of the page still loads.
+- **WebSockets:** these need a transport that implements `connect()`. Epoxy does; the demo's `/__fetch` fallback doesn't.
+- **Workers:** initial script loads are synchronous and limited, and nested workers are incomplete.
+- **EventSource:** best-effort and non-streaming.
+- **CSS `url()`:** always rewritten to absolute, but not always loaded as a blob.
+
+## Development
+
+`npm run build` uses esbuild to bundle everything into a single `dist/swfree.js`, with the in-frame runtime embedded as a string.
 
 ```
 src/
-  index.js            entry / exports
-  frame.js            parent-side Frame API + transport bridge server
-  runtime.js          in-frame runtime (bundled + injected)
-  transports.js       fetchTransport(), resolveTransport()
-  client/             shims, bridge, net, dom, worker, nativehide
-  rewrite/            js (acorn), html, css
+  index.js         entry point and exports
+  frame.js         parent-side frame API and transport bridge
+  runtime.js       in-frame runtime (bundled and injected)
+  transports.js    fetchTransport(), resolveTransport()
+  client/          shims, bridge, net, dom, worker, nativehide
+  rewrite/         js (acorn), html, css
 ```
+
+### Demo server
+
+`server.mjs` serves the example page and `dist/`, plus two proxy endpoints:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `/wisp/` | [Wisp](https://www.npmjs.com/package/@mercuryworkshop/wisp-js) server used by rtls |
+| `POST /__fetch?url=…` | Server-side fetch, used only if rtls can't start. Status and headers are returned in `x-swf-*` headers |
+
+The example page (`example/index.html`) loads rtls from jsDelivr. Its status chip shows which transport is live: `rtls` or `relay`.
+
+The [hosted demo](https://swfree.zaka13.com/) is best-effort and may be slow or go down. Please don't abuse it.
 
 ## License
 
