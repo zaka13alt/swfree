@@ -142,11 +142,30 @@ export function installShims(core) {
             catch { try { return t.postMessage(message, targetOrigin, transfer); } catch {} }
           }, "postMessage");
         }
+        if (k === "location") {
+          try { if (t.__$swf && t.__$swf.location) return t.__$swf.location; } catch {}
+          return location;
+        }
+        if (k === "top") {
+          try { if (t.__$swf && t.__$swf.top) return t.__$swf.top; } catch {}
+          return sf.top;
+        }
+        if (k === "parent") {
+          try { if (t.__$swf && t.__$swf.parent) return t.__$swf.parent; } catch {}
+          return sf.parent;
+        }
         let v;
         try { v = t[k]; } catch { return undefined; }
         return typeof v === "function" ? v.bind(t) : v;
       },
-      set(t, k, v) { try { t[k] = v; } catch {} return true; },
+      set(t, k, v) {
+        if (k === "location") {
+          try { if (t.__$swf && t.__$swf.location) { t.__$swf.location.href = String(v); return true; } } catch {}
+          return true;
+        }
+        try { t[k] = v; } catch {}
+        return true;
+      },
     });
   };
 
@@ -261,7 +280,7 @@ export function installShims(core) {
   sf.Worker = lbl(core.makeWorker(false), "Worker");
   sf.SharedWorker = core.makeWorker(true);
   if (sf.SharedWorker) lbl(sf.SharedWorker, "SharedWorker");
-  sf.importScripts = lbl(core.makeImportScripts(), "importScripts");
+  if (typeof win.importScripts === "function") sf.importScripts = lbl(core.makeImportScripts(), "importScripts");
   sf.Request = core.makeRequest();
   if (sf.Request) lbl(sf.Request, "Request");
 

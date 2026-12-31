@@ -81,10 +81,191 @@ export function installDom(core) {
     win.setTimeout(done, SHEET_TIMEOUT);
     return done;
   }
+  let orderedScriptChain = Promise.resolve();
+  const lazyTasks = new WeakMap();
+  let lazyObserver = null;
+  function getLazyObserver() {
+    if (lazyObserver || typeof win.IntersectionObserver !== "function") return lazyObserver;
+    lazyObserver = new win.IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const el = entry.target;
+        lazyObserver.unobserve(el);
+        const slot = lazyTasks.get(el);
+        if (slot) {
+          lazyTasks.delete(el);
+          for (const k of Object.keys(slot)) {
+            const fn = slot[k];
+            if (typeof fn === "function") fn();
+          }
+        }
+      }
+    }, { rootMargin: "350px 350px" });
+    return lazyObserver;
+  }
+  function scheduleAssetLoad(el, run, slotKey = "src") {
+    const isLazyImg = el && el.tagName === "IMG" && (realGetAttribute.call(el, "loading") || "").toLowerCase() === "lazy";
+    if (!isLazyImg || typeof win.IntersectionObserver !== "function") { run(); return; }
+    const arm = () => {
+      if (!el.isConnected) { run(); return; }
+      const io = getLazyObserver();
+      if (!io) { run(); return; }
+      let slot = lazyTasks.get(el);
+      if (!slot) { slot = {}; lazyTasks.set(el, slot); }
+      slot[slotKey] = run;
+      io.observe(el);
+    };
+    if (el.isConnected) arm();
+    else win.queueMicrotask(arm);
+  }
   function holdScripts() { scriptsPending++; }
   function releaseScripts() { if (scriptsPending > 0) scriptsPending--; tick(); }
-  function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; fontQueue = []; clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } revokeBlobs(); }
+  function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; fontQueue = []; orderedScriptChain = Promise.resolve(); if (lazyObserver) { try { lazyObserver.disconnect(); } catch {} lazyObserver = null; } clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } revokeBlobs(); }
   function revealWhenStyled() { if (hardTimer) win.clearTimeout(hardTimer); hardTimer = win.setTimeout(() => doReveal(), HARD); tick(); }
+
+  const FETCH_LINK_RELS = new Set(["stylesheet", "icon", "apple-touch-icon", "mask-icon", "manifest"]);
+  function linkFetchKind(el) {
+    const tokens = (realGetAttribute.call(el, "rel") || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (tokens.includes("stylesheet")) return "css";
+    for (const t of tokens) if (FETCH_LINK_RELS.has(t)) return "asset";
+    return null;
+  }
+
+  function parseSrcset(srcsetStr) {
+    const s = String(srcsetStr || "");
+    const out = [];
+    let i = 0;
+    const len = s.length;
+    while (i < len) {
+      while (i < len && /[\s,]/.test(s[i])) i++;
+      if (i >= len) break;
+      let urlStart = i;
+      while (i < len && !/\s/.test(s[i])) i++;
+      let url = s.slice(urlStart, i);
+      let desc = "";
+      if (url.endsWith(",")) {
+        url = url.replace(/,+$/, "");
+      } else {
+        while (i < len && /\s/.test(s[i])) i++;
+        const descStart = i;
+        let inParen = false;
+        while (i < len) {
+          const ch = s[i];
+          if (ch === "(") inParen = true;
+          else if (ch === ")") inParen = false;
+          else if (ch === "," && !inParen) { i++; break; }
+          i++;
+        }
+        desc = s.slice(descStart, i).replace(/,+$/, "").trim();
+      }
+      if (!url) continue;
+      const wM = desc.match(/^(\d+(?:\.\d+)?)w$/i);
+      const xM = desc.match(/^(\d+(?:\.\d+)?)x$/i);
+      out.push({ url, w: wM ? Number(wM[1]) : 0, x: xM ? Number(xM[1]) : 0 });
+    }
+    return out;
+  }
+
+  function pickSrcsetCandidate(srcsetStr) {
+    const parts = parseSrcset(srcsetStr);
+    if (!parts.length) return null;
+    const dpr = win.devicePixelRatio || 1;
+    const targetW = Math.min(1920, (win.innerWidth || 1280) * dpr);
+    const withW = parts.filter((c) => c.w > 0).sort((a, b) => a.w - b.w);
+    if (withW.length) {
+      return withW.find((c) => c.w >= targetW) || withW[withW.length - 1];
+    }
+    const withX = parts.filter((c) => c.x > 0).sort((a, b) => a.x - b.x);
+    if (withX.length) {
+      return withX.find((c) => c.x >= dpr) || withX[withX.length - 1];
+    }
+    return parts[0];
+  }
+
+  function applySrcsetBlob(el, rawSrcset, applyFn) {
+    const rawStr = String(rawSrcset || "");
+    mark(el, "__swfRealSrcset", rawStr);
+    const picked = pickSrcsetCandidate(rawStr);
+    if (!picked || !picked.url) { applyFn(""); return; }
+    if (/^(data:|blob:)/i.test(picked.url)) { applyFn(rawStr); return; }
+    const abs = core.resolve(picked.url);
+    const suffix = picked.x > 0 && picked.x !== 1 ? " " + picked.x + "x" : "";
+    scheduleAssetLoad(el, () => {
+      if (el.__swfRealSrcset !== rawStr) return;
+      blobFor(abs, false, false).then((b) => {
+        if (el.__swfRealSrcset === rawStr) applyFn(b + suffix);
+      }).catch(() => {});
+    }, "srcset");
+  }
+
+  function fireError(el) {
+    try { el.dispatchEvent(new win.Event("error")); } catch {}
+  }
+
+  const RUNNABLE_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript", "module", "text/ecmascript", "application/ecmascript", "text/jscript"]);
+
+  function loadDynamicScript(el, abs, applyUrl, allowOrder = true) {
+    win.queueMicrotask(() => {
+      if (el.__swfRealUrl !== abs) return;
+      const typeLow = (el.type || realGetAttribute.call(el, "type") || "").toLowerCase().split(";")[0].trim();
+      if (!RUNNABLE_SCRIPT_TYPES.has(typeLow)) return;
+      const isMod = typeLow === "module";
+      const fetchP = (isMod && core.moduleBlobFor)
+        ? core.moduleBlobFor(abs)
+        : blobFor(abs, false, true);
+      if (!allowOrder || el.async) {
+        fetchP.then((b) => { if (el.__swfRealUrl === abs) applyUrl(b); }).catch(() => { if (el.__swfRealUrl === abs) fireError(el); });
+        return;
+      }
+      orderedScriptChain = orderedScriptChain.then(async () => {
+        let b;
+        try { b = await fetchP; } catch { if (el.__swfRealUrl === abs) fireError(el); return; }
+        if (el.__swfRealUrl !== abs) return;
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (done) return; done = true; win.clearTimeout(t); resolve(); };
+          const t = win.setTimeout(finish, 8000);
+          try {
+            el.addEventListener("load", finish, { once: true });
+            el.addEventListener("error", finish, { once: true });
+          } catch {}
+          try { applyUrl(b); } catch { finish(); }
+          if (!el.isConnected) {
+            win.setTimeout(() => { if (!el.isConnected) finish(); }, 250);
+          }
+        });
+      }).catch(() => {});
+    });
+  }
+
+  function loadDynamicLink(el, abs, applyUrl) {
+    const start = (kind) => {
+      if (el.__swfLinkStarted === abs + ":" + kind) return;
+      mark(el, "__swfLinkStarted", abs + ":" + kind);
+      if (kind === "css") {
+        const done = trackSheet(el);
+        blobFor(abs, true, false, (u) => { try { if (el.__swfRealUrl === abs) applyUrl(u); } catch {} })
+          .then((b) => { if (el.__swfRealUrl === abs) applyUrl(b); })
+          .catch(() => { if (done) done(); if (el.__swfRealUrl === abs) fireError(el); });
+      } else if (kind === "asset") {
+        blobFor(abs, false, false)
+          .then((b) => { if (el.__swfRealUrl === abs) applyUrl(b); })
+          .catch(() => { if (el.__swfRealUrl === abs) fireError(el); });
+      }
+    };
+    const kindNow = linkFetchKind(el);
+    if (kindNow) { start(kindNow); return; }
+    win.queueMicrotask(() => {
+      if (el.__swfRealUrl !== abs) return;
+      const k = linkFetchKind(el);
+      if (k) { start(k); return; }
+      const relLow = (realGetAttribute.call(el, "rel") || "").toLowerCase().trim();
+      const asLow = (realGetAttribute.call(el, "as") || "").toLowerCase().trim();
+      if (relLow === "preload" && asLow === "style" && (realGetAttribute.call(el, "onload") || typeof el.onload === "function")) {
+        try { el.dispatchEvent(new win.Event("load")); } catch {}
+      }
+    });
+  }
 
   const relTo = (u, base) => { try { return new win.URL(u, base || core.baseUrl()).href; } catch { return String(u); } };
 
@@ -156,6 +337,7 @@ export function installDom(core) {
     if (!asCss && !asJs && !onSwap && assetCache.has(abs)) return assetCache.get(abs);
     const p = (async () => {
       const res = await core.bridge.request(abs, { dest: asCss ? "style" : asJs ? "script" : "fetch" });
+      if (!res || res.status === 0 || res.status >= 400) throw new Error("HTTP " + (res ? res.status : 0));
       let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
       let type = ctype(res.headers, asJs ? "text/javascript" : asCss ? "text/css" : "application/octet-stream");
       if (asCss) {
@@ -178,7 +360,7 @@ export function installDom(core) {
     if (!el || el.nodeType !== 1 || el.__swfDone) return;
     const tag = el.tagName.toLowerCase();
 
-    if (tag === "iframe") { mark(el, "__swfDone", 1); hookFrameEl(el); el.removeAttribute("data-swf-src"); return; }
+    if (tag === "iframe") { mark(el, "__swfDone", 1); hookFrameEl(el); realRemoveAttribute.call(el, "data-swf-src"); return; }
 
     if (tag === "a" || tag === "area") {
       const h = realGetAttribute.call(el, "href");
@@ -202,40 +384,73 @@ export function installDom(core) {
       }
     }
 
-    const srcset = el.getAttribute && el.getAttribute("data-swf-srcset");
-    if (srcset) { el.setAttribute("srcset", srcset); el.removeAttribute("data-swf-srcset"); }
+    const srcset = realGetAttribute.call(el, "data-swf-srcset");
+    const rawSrcsetAttr = srcset || ((tag === "img" || tag === "source") ? realGetAttribute.call(el, "srcset") : null);
+    if (rawSrcsetAttr && !/^(data:|blob:)/i.test(rawSrcsetAttr.trim())) {
+      const displaySrcset = realGetAttribute.call(el, "data-swf-raw-srcset") || rawSrcsetAttr;
+      if (srcset) { realRemoveAttribute.call(el, "data-swf-srcset"); realRemoveAttribute.call(el, "data-swf-raw-srcset"); }
+      else realRemoveAttribute.call(el, "srcset");
+      applySrcsetBlob(el, displaySrcset, (b) => realSetAttribute.call(el, "srcset", b));
+    }
 
     if (tag === "link") {
-      const href = el.getAttribute("data-swf-href");
-      const rel = (el.getAttribute("rel") || "").toLowerCase();
+      const swfHref = realGetAttribute.call(el, "data-swf-href");
+      const liveHref = swfHref ? null : realGetAttribute.call(el, "href");
+      const rawHref = swfHref ? (realGetAttribute.call(el, "data-swf-raw-href") || swfHref) : liveHref;
+      const href = swfHref || (liveHref && !/^(data:|blob:|about:|javascript:|mailto:|tel:|#)/i.test(liveHref) ? core.resolve(liveHref) : null);
       if (href) {
         mark(el, "__swfDone", 1);
-        el.removeAttribute("data-swf-href");
-        if (rel.includes("stylesheet")) {
-          const done = trackSheet(el);
-          try { el.href = await blobFor(href, true, false, (u) => { try { el.href = u; } catch {} }); } catch { if (done) done(); }
-        }
-        else if (!rel.includes("preload") && !rel.includes("modulepreload") && !rel.includes("prefetch")) {
-          try { el.href = await blobFor(href, false, false); } catch {}
-        }
+        mark(el, "__swfRealUrl", href);
+        mark(el, "__swfRawUrl", rawHref || href);
+        if (swfHref) { realRemoveAttribute.call(el, "data-swf-href"); realRemoveAttribute.call(el, "data-swf-raw-href"); }
+        else realRemoveAttribute.call(el, "href");
+        loadDynamicLink(el, href, (b) => realSetAttribute.call(el, "href", b));
       }
       return;
     }
 
     if (tag === "form") return;
 
+    const LIVE_URL_ATTRS = {
+      src: SRC_TAGS,
+      poster: new Set(["video"]),
+      data: new Set(["object"]),
+      background: new Set(["body", "table", "td"]),
+      "xlink-href": new Set(["image", "use"]),
+    };
     for (const attr of ["src", "poster", "data", "background", "xlink-href"]) {
-      const v = el.getAttribute && el.getAttribute("data-swf-" + attr);
+      const realAttr = attr === "xlink-href" ? "xlink:href" : attr;
+      const swfVal = realGetAttribute.call(el, "data-swf-" + attr);
+      let v = swfVal;
+      let rawV = swfVal ? (realGetAttribute.call(el, "data-swf-raw-" + attr) || swfVal) : null;
+      if (!v && LIVE_URL_ATTRS[attr] && LIVE_URL_ATTRS[attr].has(tag)) {
+        const live = realGetAttribute.call(el, realAttr);
+        if (live && !/^(data:|blob:|about:|javascript:|mailto:|tel:|#)/i.test(live)) {
+          rawV = live;
+          v = core.resolve(live);
+          realRemoveAttribute.call(el, realAttr);
+        }
+      }
       if (!v) continue;
       mark(el, "__swfDone", 1);
-      el.removeAttribute("data-swf-" + attr);
-      const realAttr = attr === "xlink-href" ? "xlink:href" : attr;
-      if (attr === "src") mark(el, "__swfRealUrl", v);
-      try {
-        if (tag === "script") el.setAttribute(realAttr, await blobFor(v, false, true));
-        else el.setAttribute(realAttr, await blobFor(v, false, false));
-      } catch {}
-      break;
+      if (swfVal) { realRemoveAttribute.call(el, "data-swf-" + attr); realRemoveAttribute.call(el, "data-swf-raw-" + attr); }
+      if (attr === "src" || attr === "xlink-href") {
+        mark(el, "__swfRealUrl", v);
+        mark(el, "__swfRawUrl", rawV || v);
+      }
+      if (tag === "script" && attr === "src") {
+        loadDynamicScript(el, v, (b) => realSetAttribute.call(el, realAttr, b), false);
+      } else {
+        const expected = (attr === "src" || attr === "xlink-href") ? v : null;
+        scheduleAssetLoad(el, () => {
+          if (expected && el.__swfRealUrl !== expected) return;
+          blobFor(v, false, false).then((b) => {
+            if (!expected || el.__swfRealUrl === expected) realSetAttribute.call(el, realAttr, b);
+          }).catch(() => {
+            if (!expected || el.__swfRealUrl === expected) fireError(el);
+          });
+        }, attr);
+      }
     }
   }
 
@@ -278,13 +493,60 @@ export function installDom(core) {
     }, "submit");
   } catch {}
 
+  const SRCDOC_NEEDS_PROXY = /<script\b|<iframe\b|<form\b|\bon[a-z]+\s*=|\b(?:src|href|srcset|action|poster)\s*=|url\s*\(|@import\b/i;
+  function canRunSrcdocScripts(iframe) {
+    if ((core.depth || 0) >= 4) return false;
+    const sb = realGetAttribute.call(iframe, "sandbox");
+    return sb == null || /\ballow-scripts\b/i.test(sb);
+  }
+  function needsSrcdocBoot(iframe, rawHtml) {
+    const s = String(rawHtml == null ? "" : rawHtml);
+    return Boolean(s && !s.includes("window.__swfBoot=") && canRunSrcdocScripts(iframe) && SRCDOC_NEEDS_PROXY.test(s));
+  }
+  function wrapSrcdoc(iframe, rawHtml) {
+    const s = String(rawHtml == null ? "" : rawHtml);
+    if (!needsSrcdocBoot(iframe, s)) return s;
+    mark(iframe, "__swfRawSrcdoc", s);
+    return core.bootSrcdoc(s);
+  }
+
   function hookFrameEl(iframe) {
     try {
-      if (iframe.__swfRealUrl || realGetAttribute.call(iframe, "src") || realGetAttribute.call(iframe, "srcdoc")) return;
-      const abs = realGetAttribute.call(iframe, "data-swf-src");
-      if (abs) { realSetAttribute.call(iframe, "src", core.bootUrlFor(abs, true)); return; }
+      const swfSrcdoc = realGetAttribute.call(iframe, "data-swf-srcdoc");
+      if (swfSrcdoc != null) {
+        realRemoveAttribute.call(iframe, "data-swf-srcdoc");
+        realSetAttribute.call(iframe, "srcdoc", wrapSrcdoc(iframe, swfSrcdoc));
+        return;
+      }
+      const liveSrcdoc = realGetAttribute.call(iframe, "srcdoc");
+      if (liveSrcdoc != null) {
+        if (needsSrcdocBoot(iframe, liveSrcdoc)) {
+          realSetAttribute.call(iframe, "srcdoc", wrapSrcdoc(iframe, liveSrcdoc));
+        }
+        return;
+      }
+      if (iframe.__swfRealUrl) return;
+      const swfSrc = realGetAttribute.call(iframe, "data-swf-src");
+      if (swfSrc) {
+        const raw = realGetAttribute.call(iframe, "data-swf-raw-src") || swfSrc;
+        mark(iframe, "__swfRealUrl", swfSrc);
+        mark(iframe, "__swfRawUrl", raw);
+        realRemoveAttribute.call(iframe, "data-swf-raw-src");
+        realSetAttribute.call(iframe, "src", core.bootUrlFor(swfSrc, true));
+        return;
+      }
+      const liveSrc = realGetAttribute.call(iframe, "src");
+      if (liveSrc) {
+        if (!/^(data:|blob:|about:|javascript:)/i.test(liveSrc)) {
+          const abs = core.resolve(liveSrc);
+          mark(iframe, "__swfRealUrl", abs);
+          mark(iframe, "__swfRawUrl", liveSrc);
+          realSetAttribute.call(iframe, "src", core.bootUrlFor(abs, true));
+        }
+        return;
+      }
       const sb = realGetAttribute.call(iframe, "sandbox");
-      if (sb != null && !/\ballow-scripts\b/i.test(sb)) return;
+      if ((core.depth || 0) >= 4 || (sb != null && !/\ballow-scripts\b/i.test(sb))) return;
       if (iframe.__swfTouched) return;
       try {
         const cw = cwOrigGet ? cwOrigGet.call(iframe) : iframe.contentWindow;
@@ -309,14 +571,42 @@ export function installDom(core) {
       get() { return this.__swfRealUrl != null ? this.__swfRealUrl : d.get.call(this); },
       set(value) {
         const v = value == null ? "" : String(value);
-        if (!v || /^(data:|blob:|about:|javascript:|#)/i.test(v)) { mark(this, "__swfRealUrl", null); return d.set.call(this, value); }
+        const tag = this.tagName && this.tagName.toLowerCase();
+        if (!v || /^(data:|blob:|about:|javascript:|#)/i.test(v)) {
+          mark(this, "__swfRealUrl", null);
+          mark(this, "__swfRawUrl", null);
+          if (tag === "iframe" && this.__swfRawSrcdoc == null) {
+            const sd = realGetAttribute.call(this, "srcdoc");
+            if (sd && sd.includes("window.__swfBoot=")) { try { realRemoveAttribute.call(this, "srcdoc"); } catch {} }
+          }
+          return d.set.call(this, value);
+        }
         const abs = core.resolve(v);
         mark(this, "__swfRealUrl", abs);
-        if (this.tagName && this.tagName.toLowerCase() === "iframe") { try { this.removeAttribute("srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs, true)); return; }
-        let done = null;
-        const self = this;
-        if (css && this.tagName && this.tagName.toLowerCase() === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet")) done = trackSheet(this);
-        blobFor(abs, css, js, css ? (u) => { try { d.set.call(self, u); } catch {} } : null).then((b) => d.set.call(this, b)).catch(() => { if (done) done(); });
+        mark(this, "__swfRawUrl", v);
+        if (tag === "iframe") { mark(this, "__swfRawSrcdoc", null); try { realRemoveAttribute.call(this, "srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs, true)); return; }
+        if (js && tag === "script") { loadDynamicScript(this, abs, (b) => d.set.call(this, b)); return; }
+        if (css && tag === "link") { loadDynamicLink(this, abs, (b) => d.set.call(this, b)); return; }
+        scheduleAssetLoad(this, () => {
+          if (this.__swfRealUrl !== abs) return;
+          blobFor(abs, false, false).then((b) => { if (this.__swfRealUrl === abs) d.set.call(this, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
+        }, prop);
+      },
+    });
+  }
+
+  function defineSrcsetProp(proto) {
+    if (!proto) return;
+    const d = win.Object.getOwnPropertyDescriptor(proto, "srcset");
+    if (!d || !d.set) return;
+    win.Object.defineProperty(proto, "srcset", {
+      configurable: true,
+      enumerable: d.enumerable,
+      get() { return this.__swfRealSrcset != null ? this.__swfRealSrcset : d.get.call(this); },
+      set(value) {
+        const v = value == null ? "" : String(value);
+        if (!v || /^(data:|blob:)/i.test(v.trim())) { mark(this, "__swfRealSrcset", null); return d.set.call(this, value); }
+        applySrcsetBlob(this, v, (b) => d.set.call(this, b));
       },
     });
   }
@@ -326,7 +616,45 @@ export function installDom(core) {
   defineUrlProp(win.HTMLMediaElement && win.HTMLMediaElement.prototype, "src", {});
   defineUrlProp(win.HTMLSourceElement && win.HTMLSourceElement.prototype, "src", {});
   defineUrlProp(win.HTMLLinkElement && win.HTMLLinkElement.prototype, "href", { css: true });
+  if (win.HTMLLinkElement && win.HTMLLinkElement.prototype) {
+    const relDesc = win.Object.getOwnPropertyDescriptor(win.HTMLLinkElement.prototype, "rel");
+    if (relDesc && relDesc.set) {
+      win.Object.defineProperty(win.HTMLLinkElement.prototype, "rel", {
+        configurable: true,
+        enumerable: relDesc.enumerable,
+        get() { return relDesc.get.call(this); },
+        set(v) {
+          relDesc.set.call(this, v);
+          if (this.__swfRealUrl && linkFetchKind(this)) {
+            loadDynamicLink(this, this.__swfRealUrl, (b) => realSetAttribute.call(this, "href", b));
+          }
+        },
+      });
+    }
+  }
   defineUrlProp(win.HTMLIFrameElement && win.HTMLIFrameElement.prototype, "src", {});
+  let realSrcdocSet = null;
+  if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
+    const sdDesc = win.Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "srcdoc");
+    if (sdDesc && sdDesc.get && sdDesc.set) {
+      realSrcdocSet = sdDesc.set;
+      win.Object.defineProperty(win.HTMLIFrameElement.prototype, "srcdoc", {
+        configurable: true,
+        enumerable: sdDesc.enumerable,
+        get() { return this.__swfRawSrcdoc != null ? this.__swfRawSrcdoc : sdDesc.get.call(this); },
+        set(v) {
+          const s = v == null ? "" : String(v);
+          if (!needsSrcdocBoot(this, s)) {
+            mark(this, "__swfRawSrcdoc", null);
+            return sdDesc.set.call(this, v);
+          }
+          return sdDesc.set.call(this, wrapSrcdoc(this, s));
+        },
+      });
+    }
+  }
+  defineSrcsetProp(win.HTMLImageElement && win.HTMLImageElement.prototype);
+  defineSrcsetProp(win.HTMLSourceElement && win.HTMLSourceElement.prototype);
 
   function patchSameOriginRealm(cw) {
     if (!cw || cw === win) return;
@@ -380,14 +708,32 @@ export function installDom(core) {
 
   const realSetAttribute = win.Element.prototype.setAttribute;
   const realGetAttribute = win.Element.prototype.getAttribute;
+  const realRemoveAttribute = win.Element.prototype.removeAttribute;
   const SRC_TAGS = new Set(["script", "img", "iframe", "video", "audio", "source", "embed", "track", "input"]);
   const HREF_ASSET_TAGS = new Set(["link", "image", "use"]);
+
+  win.Element.prototype.removeAttribute = core.native.label(function removeAttribute(name) {
+    const n = String(name).toLowerCase();
+    const tag = this.tagName && this.tagName.toLowerCase();
+    if (n === "src" && SRC_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
+    else if (n === "srcdoc" && tag === "iframe") { mark(this, "__swfRawSrcdoc", null); }
+    else if (n === "srcset" && (tag === "img" || tag === "source")) { mark(this, "__swfRealSrcset", null); }
+    else if ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
+    else if (n === "href" && (tag === "a" || tag === "area")) {
+      mark(this, "__swfHref", null);
+      mark(this, "__swfRawHref", null);
+      try { realRemoveAttribute.call(this, "data-swf-href"); realRemoveAttribute.call(this, "data-swf-raw-href"); } catch {}
+    }
+    return realRemoveAttribute.call(this, name);
+  }, "removeAttribute");
 
   win.Element.prototype.getAttribute = core.native.label(function getAttribute(name) {
     const n = String(name).toLowerCase();
     const tag = this.tagName && this.tagName.toLowerCase();
-    if (n === "src" && SRC_TAGS.has(tag) && this.__swfRealUrl != null) return this.__swfRealUrl;
-    if ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag) && this.__swfRealUrl != null) return this.__swfRealUrl;
+    if (n === "src" && SRC_TAGS.has(tag) && (this.__swfRawUrl != null || this.__swfRealUrl != null)) return this.__swfRawUrl != null ? this.__swfRawUrl : this.__swfRealUrl;
+    if (n === "srcdoc" && tag === "iframe" && this.__swfRawSrcdoc != null) return this.__swfRawSrcdoc;
+    if (n === "srcset" && (tag === "img" || tag === "source") && this.__swfRealSrcset != null) return this.__swfRealSrcset;
+    if ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag) && (this.__swfRawUrl != null || this.__swfRealUrl != null)) return this.__swfRawUrl != null ? this.__swfRawUrl : this.__swfRealUrl;
     if (n === "href" && (tag === "a" || tag === "area")) {
       const rawH = this.__swfRawHref != null ? this.__swfRawHref : realGetAttribute.call(this, "data-swf-raw-href");
       if (rawH != null) return rawH;
@@ -406,12 +752,39 @@ export function installDom(core) {
     if ((tag === "a" || tag === "area") && n === "href" && (!strVal || /^(data:|blob:|about:|javascript:|#|mailto:|tel:)/i.test(strVal))) {
       mark(this, "__swfHref", null);
       mark(this, "__swfRawHref", null);
-      try { this.removeAttribute("data-swf-href"); this.removeAttribute("data-swf-raw-href"); } catch {}
+      try { realRemoveAttribute.call(this, "data-swf-href"); realRemoveAttribute.call(this, "data-swf-raw-href"); } catch {}
       return realSetAttribute.call(this, name, value);
     }
     if (((n === "src" && SRC_TAGS.has(tag)) || ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag))) && (!strVal || /^(data:|blob:|about:|javascript:|#|mailto:|tel:)/i.test(strVal))) {
       mark(this, "__swfRealUrl", null);
+      mark(this, "__swfRawUrl", null);
+      if (tag === "iframe" && n === "src" && this.__swfRawSrcdoc == null) {
+        const sd = realGetAttribute.call(this, "srcdoc");
+        if (sd && sd.includes("window.__swfBoot=")) { try { realRemoveAttribute.call(this, "srcdoc"); } catch {} }
+      }
       return realSetAttribute.call(this, name, value);
+    }
+    if (tag === "iframe" && n === "srcdoc") {
+      if (!needsSrcdocBoot(this, strVal)) {
+        mark(this, "__swfRawSrcdoc", null);
+        return realSetAttribute.call(this, name, value);
+      }
+      return realSetAttribute.call(this, name, wrapSrcdoc(this, strVal));
+    }
+    if (tag === "link" && n === "rel") {
+      realSetAttribute.call(this, name, value);
+      if (this.__swfRealUrl && linkFetchKind(this)) {
+        loadDynamicLink(this, this.__swfRealUrl, (b) => realSetAttribute.call(this, "href", b));
+      }
+      return;
+    }
+    if (n === "srcset" && (tag === "img" || tag === "source")) {
+      if (!strVal || /^(data:|blob:)/i.test(strVal.trim())) {
+        mark(this, "__swfRealSrcset", null);
+        return realSetAttribute.call(this, name, value);
+      }
+      applySrcsetBlob(this, strVal, (b) => realSetAttribute.call(this, name, b));
+      return;
     }
     if ((n === "src" || n === "href" || n === "xlink:href") && strVal && !/^(data:|blob:|about:|javascript:|#|mailto:|tel:)/i.test(strVal)) {
       if ((tag === "a" || tag === "area") && n === "href") {
@@ -425,16 +798,21 @@ export function installDom(core) {
       if (tag === "iframe" && n === "src") {
         const abs = core.resolve(strVal);
         mark(this, "__swfRealUrl", abs);
+        mark(this, "__swfRawUrl", strVal);
+        mark(this, "__swfRawSrcdoc", null);
+        try { realRemoveAttribute.call(this, "srcdoc"); } catch {}
         return realSetAttribute.call(this, name, core.bootUrlFor(abs, true));
       }
       if ((n === "src" && SRC_TAGS.has(tag)) || ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag))) {
         const abs = core.resolve(strVal);
         mark(this, "__swfRealUrl", abs);
-        const asJs = tag === "script";
-        const asCss = tag === "link" && (realGetAttribute.call(this, "rel") || "").toLowerCase().includes("stylesheet");
-        let done = asCss ? trackSheet(this) : null;
-        const self = this;
-        blobFor(abs, asCss, asJs, asCss ? (u) => { try { realSetAttribute.call(self, name, u); } catch {} } : null).then((b) => realSetAttribute.call(this, name, b)).catch(() => { if (done) done(); });
+        mark(this, "__swfRawUrl", strVal);
+        if (tag === "script" && n === "src") { loadDynamicScript(this, abs, (b) => realSetAttribute.call(this, name, b)); return; }
+        if (tag === "link" && n === "href") { loadDynamicLink(this, abs, (b) => realSetAttribute.call(this, name, b)); return; }
+        scheduleAssetLoad(this, () => {
+          if (this.__swfRealUrl !== abs) return;
+          blobFor(abs, false, false).then((b) => { if (this.__swfRealUrl === abs) realSetAttribute.call(this, name, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
+        }, n);
         return;
       }
     }
@@ -493,7 +871,7 @@ export function installDom(core) {
       get() { const u = anchorUrl(this); return u != null ? u : d.get.call(this); },
       set(v) {
         const s = String(v);
-        if (/^(javascript:|mailto:|tel:|#)/i.test(s)) { mark(this, "__swfHref", null); mark(this, "__swfRawHref", null); try { this.removeAttribute("data-swf-href"); this.removeAttribute("data-swf-raw-href"); } catch {} d.set.call(this, v); return; }
+        if (/^(javascript:|mailto:|tel:|#)/i.test(s)) { mark(this, "__swfHref", null); mark(this, "__swfRawHref", null); try { realRemoveAttribute.call(this, "data-swf-href"); realRemoveAttribute.call(this, "data-swf-raw-href"); } catch {} d.set.call(this, v); return; }
         const abs = core.resolve(s);
         mark(this, "__swfHref", abs);
         mark(this, "__swfRawHref", s);
@@ -559,5 +937,10 @@ export function installDom(core) {
 
   try { win.open = core.native.label(function open(u, ...rest) { return core.openWindow(u, ...rest); }, "open"); } catch {}
 
-  return { processTree, resetFouc, revealWhenStyled, holdScripts, releaseScripts, mark };
+  const setRawSrcdoc = (iframe, html) => {
+    mark(iframe, "__swfRawSrcdoc", null);
+    if (realSrcdocSet) realSrcdocSet.call(iframe, html);
+    else realSetAttribute.call(iframe, "srcdoc", html);
+  };
+  return { processTree, resetFouc, revealWhenStyled, holdScripts, releaseScripts, mark, setRawSrcdoc };
 }

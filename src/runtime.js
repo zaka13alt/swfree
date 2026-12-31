@@ -43,7 +43,7 @@ export function boot() {
     try { win.document.dispatchEvent(new win.Event("readystatechange")); } catch {}
   }
 
-  const core = { realWindow: win, sf: {}, isTop: !!cfg.isTop, nested: !!cfg.nested, realFetch: win.fetch ? win.fetch.bind(win) : null };
+  const core = { realWindow: win, sf: {}, isTop: !!cfg.isTop, nested: !!cfg.nested, depth: cfg.depth || 0, realFetch: win.fetch ? win.fetch.bind(win) : null };
   const realAEL = win.addEventListener.bind(win);
   const bridge = makeBridge(win, win.parent, secret);
 
@@ -417,12 +417,14 @@ export function boot() {
     if (moduleBlobs.has(abs)) return moduleBlobs.get(abs);
     const promise = (async () => {
       const res = await bridge.request(abs, { dest: "script" });
+      if (!res || res.status === 0 || res.status >= 400) throw new Error("HTTP " + (res ? res.status : 0));
       let src = core.rewrite(new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0))), { module: true, baseUrl: abs });
       const next = new Set(chain); next.add(abs);
       src = await rewriteModuleImports(src, abs, next);
       return win.URL.createObjectURL(new win.Blob([src], { type: "text/javascript" }));
     })();
     moduleBlobs.set(abs, promise);
+    promise.catch(() => { if (moduleBlobs.get(abs) === promise) moduleBlobs.delete(abs); });
     return promise;
   }
   core.moduleBlobFor = loadModuleBlob;
@@ -584,7 +586,8 @@ export function boot() {
     const nav = ++navSeq;
     if (metaRefreshTimer) { win.clearTimeout(metaRefreshTimer); metaRefreshTimer = null; }
     const abs = opts.initial ? url : core.resolve(url);
-    if (!abs || abs === "about:blank" || /^about:/i.test(abs)) {
+    const isSrcdoc = Boolean(opts.initial && typeof cfg.srcdoc === "string");
+    if (!isSrcdoc && (!abs || abs === "about:blank" || /^about:/i.test(abs))) {
       committedNav = nav;
       docBase = null;
       const blankUrl = abs || "about:blank";
@@ -609,50 +612,64 @@ export function boot() {
       notify();
       return;
     }
-    let headers = [];
-    let body = null;
-    if (opts.method === "POST") {
-      const encoded = opts.body != null ? await core.encodeBody(opts.body) : {};
-      const ct = encoded.type || opts.contentType;
-      if (ct) headers.push(["content-type", ct]);
-      body = encoded.buffer || null;
-    }
-    let res;
-    try { res = await bridge.request(abs, { method: opts.method || "GET", headers, body }); }
-    catch (e) {
+    let html;
+    let nextDocId;
+    if (isSrcdoc) {
+      html = cfg.srcdoc;
+      cfg.srcdoc = null;
+      committedNav = nav;
+      docBase = null;
+      const finalUrl = abs || "about:blank";
+      nextDocId = ++docIdSeq;
+      currentDocId = nextDocId;
+      if (!opts.back) setUrl(finalUrl, opts.replace, null, nextDocId);
+      else { currentUrlVal = finalUrl; if (historyIdx >= 0 && historyStack[historyIdx]) { historyStack[historyIdx].url = finalUrl; historyStack[historyIdx].docId = nextDocId; } }
+    } else {
+      let headers = [];
+      let body = null;
+      if (opts.method === "POST") {
+        const encoded = opts.body != null ? await core.encodeBody(opts.body) : {};
+        const ct = encoded.type || opts.contentType;
+        if (ct) headers.push(["content-type", ct]);
+        body = encoded.buffer || null;
+      }
+      let res;
+      try { res = await bridge.request(abs, { method: opts.method || "GET", headers, body }); }
+      catch (e) {
+        if (nav !== navSeq) return;
+        committedNav = nav;
+        const errDocId = ++docIdSeq;
+        currentDocId = errDocId;
+        docReadyState = "complete";
+        if (!opts.back) setUrl(abs, opts.replace, null, errDocId);
+        errorPage(abs, { message: String(e && e.message || e) });
+        notify();
+        return;
+      }
       if (nav !== navSeq) return;
       committedNav = nav;
-      const errDocId = ++docIdSeq;
-      currentDocId = errDocId;
-      docReadyState = "complete";
-      if (!opts.back) setUrl(abs, opts.replace, null, errDocId);
-      errorPage(abs, { message: String(e && e.message || e) });
-      notify();
-      return;
+      docBase = null;
+      const finalUrl = (res && res.url) || abs;
+      nextDocId = ++docIdSeq;
+      currentDocId = nextDocId;
+      if (!opts.back) setUrl(finalUrl, opts.replace, null, nextDocId);
+      else { currentUrlVal = finalUrl; if (historyIdx >= 0 && historyStack[historyIdx]) { historyStack[historyIdx].url = finalUrl; historyStack[historyIdx].docId = nextDocId; } }
+      const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
+      const type = ctype(res.headers);
+      if (res.status >= 400 && bytes.length < 512 && !(type && /text\/html|application\/xhtml/i.test(type) && bytes.length > 0)) {
+        docReadyState = "complete";
+        errorPage(finalUrl, { status: res.status, statusText: res.statusText });
+        notify();
+        return;
+      }
+      if (type && !/text\/html|application\/xhtml/i.test(type)) {
+        docReadyState = "complete";
+        const b = win.URL.createObjectURL(new win.Blob([bytes], { type }));
+        win.location.replace(b);
+        return;
+      }
+      html = decodeHtml(bytes, type);
     }
-    if (nav !== navSeq) return;
-    committedNav = nav;
-    docBase = null;
-    const finalUrl = (res && res.url) || abs;
-    const nextDocId = ++docIdSeq;
-    currentDocId = nextDocId;
-    if (!opts.back) setUrl(finalUrl, opts.replace, null, nextDocId);
-    else { currentUrlVal = finalUrl; if (historyIdx >= 0 && historyStack[historyIdx]) { historyStack[historyIdx].url = finalUrl; historyStack[historyIdx].docId = nextDocId; } }
-    const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
-    const type = ctype(res.headers);
-    if (res.status >= 400 && bytes.length < 512 && !(type && /text\/html|application\/xhtml/i.test(type) && bytes.length > 0)) {
-      docReadyState = "complete";
-      errorPage(finalUrl, { status: res.status, statusText: res.statusText });
-      notify();
-      return;
-    }
-    if (type && !/text\/html|application\/xhtml/i.test(type)) {
-      docReadyState = "complete";
-      const b = win.URL.createObjectURL(new win.Blob([bytes], { type }));
-      win.location.replace(b);
-      return;
-    }
-    const html = decodeHtml(bytes, type);
     const { doc, scripts, importmap, metaRefresh } = rewriteHtmlDoc(html, core);
     docReadyState = "loading";
     core.setImportMap(importmap);
@@ -730,7 +747,11 @@ export function boot() {
       el.addEventListener("load", finish, { once: true });
       el.addEventListener("error", finish, { once: true });
       el.src = url;
-      if (s && s.external && s.src && core.dom && core.dom.mark) core.dom.mark(el, "__swfRealUrl", core.resolve(s.src));
+      if (s && s.external && s.src && core.dom && core.dom.mark) {
+        const abs = core.resolve(s.src);
+        core.dom.mark(el, "__swfRealUrl", abs);
+        core.dom.mark(el, "__swfRawUrl", s.rawSrc || abs);
+      }
       if (ph && ph.parentNode) ph.parentNode.replaceChild(el, ph);
       else (win.document.head || win.document.documentElement).appendChild(el);
     });
@@ -743,10 +764,14 @@ export function boot() {
     if (core.dom && core.dom.mark) core.dom.mark(el, "__swfDone", 1);
     if (s.external && s.src) {
       const abs = core.resolve(s.src);
+      const raw = s.rawSrc || abs;
       el.textContent = rewritten + "\n//# sourceURL=" + abs;
-      if (core.dom && core.dom.mark) core.dom.mark(el, "__swfRealUrl", abs);
+      if (core.dom && core.dom.mark) {
+        core.dom.mark(el, "__swfRealUrl", abs);
+        core.dom.mark(el, "__swfRawUrl", raw);
+      }
       try { win.Object.defineProperty(el, "src", { get() { return abs; }, configurable: true }); } catch {}
-      try { const realGA = el.getAttribute; el.getAttribute = function (n) { return String(n).toLowerCase() === "src" ? abs : realGA.call(this, n); }; } catch {}
+      try { const realGA = el.getAttribute; el.getAttribute = function (n) { return String(n).toLowerCase() === "src" ? raw : realGA.call(this, n); }; } catch {}
     } else {
       el.textContent = rewritten;
     }
@@ -785,13 +810,15 @@ export function boot() {
   function esc(v) {
     return JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   }
-  function bootstrapHtml(start, nested) {
-    const b = { secret, start, isTop: false, nested: !!nested, emulateServiceWorker: !!cfg.emulateServiceWorker };
+  function bootstrapHtml(start, nested, srcdocHtml) {
+    const b = { secret, start, isTop: false, nested: !!nested, depth: (cfg.depth || 0) + 1, emulateServiceWorker: !!cfg.emulateServiceWorker };
+    if (typeof srcdocHtml === "string") b.srcdoc = srcdocHtml;
     return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(b) +
       ";window.__swfRuntimeSrc=" + esc(RUNTIME_SRC) + ";(0,eval)(window.__swfRuntimeSrc);swfree.boot();</scr" + "ipt></head><body></body></html>";
   }
   core.bootUrlFor = (abs, nested) => win.URL.createObjectURL(new win.Blob([bootstrapHtml(abs, !!nested)], { type: "text/html" }));
-  core.injectChild = (iframe) => { try { iframe.srcdoc = bootstrapHtml("about:blank", true); } catch {} };
+  core.bootSrcdoc = (html) => bootstrapHtml(currentUrlVal, true, String(html));
+  core.injectChild = (iframe) => { try { if (core.dom && core.dom.setRawSrcdoc) core.dom.setRawSrcdoc(iframe, bootstrapHtml("about:blank", true)); else iframe.srcdoc = bootstrapHtml("about:blank", true); } catch {} };
 
   const native = installNativeHide(core);
   core.native = native;
