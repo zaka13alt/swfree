@@ -829,10 +829,33 @@ export function installDom(core) {
     }
     const sbDesc = win.Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "sandbox");
     if (sbDesc && sbDesc.get && sbDesc.set) {
+      const wrappedLists = new WeakSet();
       win.Object.defineProperty(win.HTMLIFrameElement.prototype, "sandbox", {
         configurable: true,
         enumerable: sbDesc.enumerable,
-        get() { return sbDesc.get.call(this); },
+        get() {
+          const list = sbDesc.get.call(this);
+          if (list && !wrappedLists.has(list)) {
+            wrappedLists.add(list);
+            const el = this;
+            for (const m of ["add", "remove", "toggle", "replace"]) {
+              if (typeof list[m] === "function") {
+                const orig = list[m].bind(list);
+                try {
+                  win.Object.defineProperty(list, m, {
+                    configurable: true,
+                    value: core.native.label(function (...args) {
+                      const r = orig(...args);
+                      ensureOpaqueBootstrap(el);
+                      return r;
+                    }, m),
+                  });
+                } catch {}
+              }
+            }
+          }
+          return list;
+        },
         set(v) {
           sbDesc.set.call(this, v);
           ensureOpaqueBootstrap(this);
@@ -1138,7 +1161,8 @@ export function installDom(core) {
               const parsed = new win.URL(u);
               parsed[k] = val;
               mark(this, "__swfHref", parsed.href);
-              try { realSetAttribute.call(this, "data-swf-href", parsed.href); } catch {}
+              mark(this, "__swfRawHref", parsed.href);
+              try { realSetAttribute.call(this, "data-swf-href", parsed.href); realSetAttribute.call(this, "data-swf-raw-href", parsed.href); } catch {}
               return;
             } catch {}
           }

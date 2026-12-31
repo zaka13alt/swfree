@@ -983,11 +983,18 @@ export function boot() {
   } catch {}
 
   let writeChain = Promise.resolve();
+  let writeChainNav = 0;
+  let writeChainPending = 0;
   function swfWrite() {
     const html = Array.prototype.join.call(arguments, "");
     if (!html) return;
     try {
       const nav = committedNav;
+      if (writeChainNav !== nav) {
+        writeChainNav = nav;
+        writeChain = Promise.resolve();
+        writeChainPending = 0;
+      }
       const parsed = rewriteHtmlDoc("<body>" + html + "</body>", core);
       if (parsed.importmap) core.setImportMap(parsed.importmap);
       const body = win.document.body || win.document.documentElement;
@@ -1010,13 +1017,23 @@ export function boot() {
         if (s.async && s.external) runScript(s, nav);
         else ordered.push(s);
       }
-      if (ordered.length) {
+      let i = 0;
+      while (writeChainPending === 0 && i < ordered.length && !ordered[i].external && !ordered[i].module) {
+        if (committedNav !== nav) return;
+        const s = ordered[i++];
+        try { execScript(s, core.rewrite(s.text)); } catch {}
+      }
+      const rest = i < ordered.length ? ordered.slice(i) : [];
+      if (rest.length) {
+        writeChainPending++;
         writeChain = writeChain.then(async () => {
-          for (const s of ordered) {
+          for (const s of rest) {
             if (committedNav !== nav) return;
             await runScript(s, nav);
           }
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => {
+          if (writeChainNav === nav && writeChainPending > 0) writeChainPending--;
+        });
       }
     } catch {}
   }

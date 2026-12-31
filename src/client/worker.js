@@ -35,35 +35,37 @@ const WORKER_PRELUDE = `(function(){
   function resolveWs(u){try{var x=new URL(u,self.__swfBase);if(x.protocol==="http:")x.protocol="ws:";else if(x.protocol==="https:")x.protocol="wss:";return x.href;}catch(e){return String(u);}}
   function makeProxyWS(){
     var ET=self.EventTarget;
-    function PWS(url,protocols){
-      this._et=ET?new ET():null;
-      this.url=resolveWs(String(url));
-      this.readyState=0;this.bufferedAmount=0;this.protocol="";this.extensions="";this.binaryType="blob";
-      this.onopen=this.onmessage=this.onclose=this.onerror=null;
-      var selfWs=this, wid=++__id; this._wid=wid;
-      __wsMap[wid]=function(ev){
-        if(ev.event==="open"){selfWs.readyState=1;selfWs.protocol=ev.protocol||"";selfWs.extensions=ev.extensions||"";selfWs._fire("open");}
-        else if(ev.event==="message"){var data=ev.data;if(data instanceof ArrayBuffer&&selfWs.binaryType==="blob")data=new Blob([data]);selfWs._fire("message",{data:data});}
-        else if(ev.event==="close"){if(selfWs.readyState===3)return;selfWs.readyState=3;var c=typeof ev.code==="number"?ev.code:1006;selfWs._fire("close",{code:c,reason:ev.reason||"",wasClean:c===1000});}
-        else if(ev.event==="error"){selfWs._fire("error");}
-      };
-      self.postMessage({__swfw:1,kind:"ws-open",id:wid,url:this.url,protocols:protocols?[].concat(protocols):[]});
+    class PWS extends ET {
+      constructor(url,protocols){
+        super();
+        this.url=resolveWs(String(url));
+        this.readyState=0;this.bufferedAmount=0;this.protocol="";this.extensions="";this.binaryType="blob";
+        this.onopen=this.onmessage=this.onclose=this.onerror=null;
+        var selfWs=this, wid=++__id; this._wid=wid;
+        ["open","message","close","error"].forEach(function(t){
+          selfWs.addEventListener(t,function(e){ var h=selfWs["on"+t]; if(typeof h==="function") h.call(selfWs,e); });
+        });
+        __wsMap[wid]=function(ev){
+          if(ev.event==="open"){selfWs.readyState=1;selfWs.protocol=ev.protocol||"";selfWs.extensions=ev.extensions||"";selfWs._fire("open");}
+          else if(ev.event==="message"){var data=ev.data;if(data instanceof ArrayBuffer&&selfWs.binaryType==="blob")data=new Blob([data]);selfWs._fire("message",{data:data});}
+          else if(ev.event==="close"){if(selfWs.readyState===3)return;selfWs.readyState=3;var c=typeof ev.code==="number"?ev.code:1006;selfWs._fire("close",{code:c,reason:ev.reason||"",wasClean:c===1000});}
+          else if(ev.event==="error"){selfWs._fire("error");}
+        };
+        self.postMessage({__swfw:1,kind:"ws-open",id:wid,url:this.url,protocols:protocols?[].concat(protocols):[]});
+      }
+      _fire(t,p){var e;if(t==="message"&&typeof MessageEvent==="function"){var orig="";try{orig=new URL(this.url).origin;}catch(er){}e=new MessageEvent("message",{data:p&&p.data,origin:orig});}else if(t==="close"&&typeof CloseEvent==="function")e=new CloseEvent("close",{code:(p&&p.code)||1000,reason:(p&&p.reason)||"",wasClean:Boolean(p&&p.wasClean)});else{e=new Event(t);if(p)Object.assign(e,p);}this.dispatchEvent(e);}
+      send(data){
+        var wid=this._wid;
+        if(typeof data==="string"){self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:data});}
+        else if(data instanceof ArrayBuffer){var cp=data.slice(0);self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:cp},[cp]);}
+        else if(ArrayBuffer.isView(data)){var cp2=data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength);self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:cp2},[cp2]);}
+        else if(typeof Blob!=="undefined"&&data instanceof Blob){data.arrayBuffer().then(function(b){self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:b},[b]);});}
+        else{self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:String(data)});}
+      }
+      close(code,reason){if(this.readyState>=2)return;this.readyState=2;self.postMessage({__swfw:1,kind:"ws-close",id:this._wid,code:code,reason:reason});}
     }
     PWS.CONNECTING=0;PWS.OPEN=1;PWS.CLOSING=2;PWS.CLOSED=3;
     PWS.prototype.CONNECTING=0;PWS.prototype.OPEN=1;PWS.prototype.CLOSING=2;PWS.prototype.CLOSED=3;
-    PWS.prototype.addEventListener=function(t,f,o){if(this._et)this._et.addEventListener(t,f,o);};
-    PWS.prototype.removeEventListener=function(t,f,o){if(this._et)this._et.removeEventListener(t,f,o);};
-    PWS.prototype.dispatchEvent=function(e){return this._et?this._et.dispatchEvent(e):false;};
-    PWS.prototype._fire=function(t,p){var e;if(t==="message"&&typeof MessageEvent==="function")e=new MessageEvent("message",{data:p&&p.data});else if(t==="close"&&typeof CloseEvent==="function")e=new CloseEvent("close",{code:(p&&p.code)||1000,reason:(p&&p.reason)||"",wasClean:Boolean(p&&p.wasClean)});else{e=new Event(t);if(p)Object.assign(e,p);}var h=this["on"+t];if(typeof h==="function")try{h.call(this,e);}catch(er){}this.dispatchEvent(e);};
-    PWS.prototype.send=function(data){
-      var wid=this._wid;
-      if(typeof data==="string"){self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:data});}
-      else if(data instanceof ArrayBuffer){var cp=data.slice(0);self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:cp},[cp]);}
-      else if(ArrayBuffer.isView(data)){var cp2=data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength);self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:cp2},[cp2]);}
-      else if(typeof Blob!=="undefined"&&data instanceof Blob){data.arrayBuffer().then(function(b){self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:b},[b]);});}
-      else{self.postMessage({__swfw:1,kind:"ws-send",id:wid,data:String(data)});}
-    };
-    PWS.prototype.close=function(code,reason){if(this.readyState>=2)return;this.readyState=2;self.postMessage({__swfw:1,kind:"ws-close",id:this._wid,code:code,reason:reason});};
     return PWS;
   }
   var __pws=makeProxyWS();
@@ -144,7 +146,18 @@ export function makeWorker(core, shared) {
         const conn = core.bridge.wsOpen(d.url, d.protocols || [], wsHeaders, (ev) => {
           if (ev.event === "close") wsConns.delete(d.id);
           try {
-            const msg = Object.assign({ __swfw: 1, kind: "ws-event", id: d.id }, ev);
+            const msg = {
+              __swfw: 1,
+              kind: "ws-event",
+              id: d.id,
+              event: ev.event,
+              protocol: ev.protocol,
+              extensions: ev.extensions,
+              data: ev.data,
+              code: ev.code,
+              reason: ev.reason,
+              error: ev.error,
+            };
             target.postMessage(msg, ev.data instanceof ArrayBuffer ? [ev.data] : []);
           } catch {}
         });
