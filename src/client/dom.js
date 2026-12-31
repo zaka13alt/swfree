@@ -674,8 +674,8 @@ export function installDom(core) {
     win.Object.defineProperty(proto, prop, {
       configurable: true,
       enumerable: d.enumerable,
-      get() { return this.__swfRealUrl != null ? this.__swfRealUrl : d.get.call(this); },
-      set(value) {
+      get: core.native.label(function () { return this.__swfRealUrl != null ? this.__swfRealUrl : d.get.call(this); }, "get " + prop),
+      set: core.native.label(function (value) {
         const v = value == null ? "" : String(value);
         const tag = this.tagName && this.tagName.toLowerCase();
         if (!v || /^(data:|blob:|about:|javascript:|#)/i.test(v)) {
@@ -705,7 +705,7 @@ export function installDom(core) {
           if (this.__swfRealUrl !== abs) return;
           blobFor(abs, false, false, null, assetDest).then((b) => { if (this.__swfRealUrl === abs) d.set.call(this, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
         }, prop);
-      },
+      }, "set " + prop),
     });
   }
 
@@ -716,12 +716,12 @@ export function installDom(core) {
     win.Object.defineProperty(proto, "srcset", {
       configurable: true,
       enumerable: d.enumerable,
-      get() { return this.__swfRealSrcset != null ? this.__swfRealSrcset : d.get.call(this); },
-      set(value) {
+      get: core.native.label(function () { return this.__swfRealSrcset != null ? this.__swfRealSrcset : d.get.call(this); }, "get srcset"),
+      set: core.native.label(function (value) {
         const v = value == null ? "" : String(value);
         if (!v || /^(data:|blob:)/i.test(v.trim())) { mark(this, "__swfRealSrcset", null); mark(this, "__swfPickedSrcset", null); return d.set.call(this, value); }
         applySrcsetBlob(this, v, (b) => d.set.call(this, b));
-      },
+      }, "set srcset"),
     });
   }
 
@@ -736,7 +736,7 @@ export function installDom(core) {
     win.Object.defineProperty(proto, "currentSrc", {
       configurable: true,
       enumerable: d.enumerable,
-      get() {
+      get: core.native.label(function () {
         const real = d.get.call(this);
         if (real && /^blob:/i.test(real)) {
           if (this.__swfPickedSrcset) return this.__swfPickedSrcset;
@@ -748,7 +748,7 @@ export function installDom(core) {
           if (this.__swfRealUrl) return this.__swfRealUrl;
         }
         return real;
-      },
+      }, "get currentSrc"),
     });
   }
   defineCurrentSrcProp(win.HTMLImageElement && win.HTMLImageElement.prototype);
@@ -759,15 +759,15 @@ export function installDom(core) {
       win.Object.defineProperty(win.HTMLFormElement.prototype, "action", {
         configurable: true,
         enumerable: actDesc.enumerable,
-        get() {
+        get: core.native.label(function () {
           if (this.__swfRealAction != null) return this.__swfRealAction;
           const da = realGetAttribute.call(this, "data-swf-action");
           if (da != null) return da;
           const raw = realGetAttribute.call(this, "action");
           if (raw != null && raw !== "") return core.resolve(raw);
           return core.currentUrl();
-        },
-        set(v) {
+        }, "get action"),
+        set: core.native.label(function (v) {
           const s = v == null ? "" : String(v);
           if (!s) {
             mark(this, "__swfRealAction", null);
@@ -786,7 +786,7 @@ export function installDom(core) {
           mark(this, "__swfRawAction", s);
           realSetAttribute.call(this, "data-swf-action", abs);
           try { realRemoveAttribute.call(this, "action"); } catch {}
-        },
+        }, "set action"),
       });
     }
   }
@@ -797,13 +797,13 @@ export function installDom(core) {
       win.Object.defineProperty(win.HTMLLinkElement.prototype, "rel", {
         configurable: true,
         enumerable: relDesc.enumerable,
-        get() { return relDesc.get.call(this); },
-        set(v) {
+        get: core.native.label(function () { return relDesc.get.call(this); }, "get rel"),
+        set: core.native.label(function (v) {
           relDesc.set.call(this, v);
           if (this.__swfRealUrl && linkFetchKind(this)) {
             loadDynamicLink(this, this.__swfRealUrl, (b) => realSetAttribute.call(this, "href", b));
           }
-        },
+        }, "set rel"),
       });
     }
   }
@@ -816,15 +816,15 @@ export function installDom(core) {
       win.Object.defineProperty(win.HTMLIFrameElement.prototype, "srcdoc", {
         configurable: true,
         enumerable: sdDesc.enumerable,
-        get() { return this.__swfRawSrcdoc != null ? this.__swfRawSrcdoc : sdDesc.get.call(this); },
-        set(v) {
+        get: core.native.label(function () { return this.__swfRawSrcdoc != null ? this.__swfRawSrcdoc : sdDesc.get.call(this); }, "get srcdoc"),
+        set: core.native.label(function (v) {
           const s = v == null ? "" : String(v);
           if (!needsSrcdocBoot(this, s)) {
             mark(this, "__swfRawSrcdoc", null);
             return sdDesc.set.call(this, v);
           }
           return sdDesc.set.call(this, wrapSrcdoc(this, s));
-        },
+        }, "set srcdoc"),
       });
     }
     const sbDesc = win.Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "sandbox");
@@ -833,7 +833,7 @@ export function installDom(core) {
       win.Object.defineProperty(win.HTMLIFrameElement.prototype, "sandbox", {
         configurable: true,
         enumerable: sbDesc.enumerable,
-        get() {
+        get: core.native.label(function () {
           const list = sbDesc.get.call(this);
           if (list && !wrappedLists.has(list)) {
             wrappedLists.add(list);
@@ -855,11 +855,11 @@ export function installDom(core) {
             }
           }
           return list;
-        },
-        set(v) {
+        }, "get sandbox"),
+        set: core.native.label(function (v) {
           sbDesc.set.call(this, v);
           ensureOpaqueBootstrap(this);
-        },
+        }, "set sandbox"),
       });
     }
   }
@@ -869,11 +869,11 @@ export function installDom(core) {
       win.Object.defineProperty(win.HTMLImageElement.prototype, "loading", {
         configurable: true,
         enumerable: ldDesc.enumerable,
-        get() { return ldDesc.get.call(this); },
-        set(v) {
+        get: core.native.label(function () { return ldDesc.get.call(this); }, "get loading"),
+        set: core.native.label(function (v) {
           ldDesc.set.call(this, v);
           if (String(v || "").toLowerCase() !== "lazy") flushLazy(this);
-        },
+        }, "set loading"),
       });
     }
   }
@@ -937,6 +937,7 @@ export function installDom(core) {
   const HREF_ASSET_TAGS = new Set(["link", "image", "use"]);
 
   win.Element.prototype.removeAttribute = core.native.label(function removeAttribute(name) {
+    if (this.ownerDocument && this.ownerDocument !== doc) return realRemoveAttribute.call(this, name);
     const n = String(name).toLowerCase();
     const tag = this.tagName && this.tagName.toLowerCase();
     if (n === "src" && SRC_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
