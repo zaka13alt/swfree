@@ -29,7 +29,22 @@ export function normalizeHeaders(raw) {
 const MAX_PER_ORIGIN = 6;
 const originQueues = new Map();
 
-function withOriginSlot(origin, signal, fn) {
+function requestPriority(headers) {
+  for (const [k, v] of headers || []) {
+    if (String(k).toLowerCase() === "sec-fetch-dest") {
+      const d = String(v).toLowerCase();
+      if (d === "document") return 0;
+      if (d === "style" || d === "script" || d === "worker" || d === "sharedworker") return 1;
+      if (d === "empty") return 2;
+      if (d === "image" || d === "video" || d === "audio") return 3;
+      if (d === "font") return 4;
+      return 2;
+    }
+  }
+  return 2;
+}
+
+function withOriginSlot(origin, priority, signal, fn) {
   let q = originQueues.get(origin);
   if (!q) { q = { active: 0, wait: [] }; originQueues.set(origin, q); }
   const run = async () => {
@@ -56,6 +71,7 @@ function withOriginSlot(origin, signal, fn) {
   }
   return new Promise((resolve, reject) => {
     const entry = {
+      priority,
       done: false,
       cleanup: null,
       start() { run().then(resolve, reject); },
@@ -72,7 +88,9 @@ function withOriginSlot(origin, signal, fn) {
       entry.cleanup = () => { try { signal.removeEventListener("abort", onAbort); } catch {} };
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    q.wait.push(entry);
+    let pos = q.wait.length;
+    while (pos > 0 && q.wait[pos - 1].priority > priority) pos--;
+    q.wait.splice(pos, 0, entry);
   });
 }
 
@@ -141,7 +159,7 @@ async function rawTransportCall(transport, { url, method = "GET", headers = [], 
     const normHeaders = normalizeHeaders(res.rawHeaders && res.rawHeaders.length ? res.rawHeaders : res.headers);
     return { status: res.status, statusText: res.statusText || "", headers: normHeaders, body: readBody ? buf : res.body };
   };
-  return readBody ? withOriginSlot(remote.origin, signal, exec) : exec();
+  return readBody ? withOriginSlot(remote.origin, requestPriority(reqHeaders), signal, exec) : exec();
 }
 
 export async function transportRequest(transport, opts = {}) {

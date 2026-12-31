@@ -20,7 +20,9 @@ export function boot() {
   const win = window;
   const cfg = win.__swfBoot || {};
   const secret = cfg.secret;
-  const RUNTIME_SRC = win.__swfRuntimeSrc || "";
+  const runtimeUrl = cfg.runtimeUrl || "";
+  const RealXHR = win.XMLHttpRequest;
+  let runtimeSrcCache = win.__swfRuntimeSrc || "";
   try { delete win.__swfBoot; } catch { win.__swfBoot = undefined; }
   try { delete win.__swfRuntimeSrc; } catch { win.__swfRuntimeSrc = undefined; }
   try { delete win.swfree; } catch { win.swfree = undefined; }
@@ -219,11 +221,10 @@ export function boot() {
     if (!has("accept")) {
       h.push(["accept",
         dest === "style" ? "text/css,*/*;q=0.1" :
-        dest === "script" ? "*/*" :
         dest === "image" ? "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8" :
         dest === "font" ? "application/font-woff2,font/woff2,*/*;q=0.8" :
-        dest === "fetch" ? "*/*" :
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"]);
+        dest === "document" ? "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7" :
+        "*/*"]);
     }
     if (!has("sec-ch-ua")) {
       h.push(["sec-ch-ua", chBrands], ["sec-ch-ua-mobile", chMobile], ["sec-ch-ua-platform", chPlatform]);
@@ -810,15 +811,32 @@ export function boot() {
   function esc(v) {
     return JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   }
-  function bootstrapHtml(start, nested, srcdocHtml) {
+  function getInlineRuntimeSrc() {
+    if (runtimeSrcCache) return runtimeSrcCache;
+    if (runtimeUrl && RealXHR) {
+      try {
+        const xhr = new RealXHR();
+        xhr.open("GET", runtimeUrl, false);
+        xhr.send();
+        if (xhr.responseText) runtimeSrcCache = xhr.responseText;
+      } catch {}
+    }
+    return runtimeSrcCache;
+  }
+  function bootstrapHtml(start, nested, srcdocHtml, opaque) {
     const b = { secret, start, isTop: false, nested: !!nested, depth: (cfg.depth || 0) + 1, emulateServiceWorker: !!cfg.emulateServiceWorker };
     if (typeof srcdocHtml === "string") b.srcdoc = srcdocHtml;
+    if (runtimeUrl && !opaque) {
+      b.runtimeUrl = runtimeUrl;
+      return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(b) +
+        ";</scr" + "ipt><script src=" + esc(runtimeUrl) + "></scr" + "ipt></head><body></body></html>";
+    }
     return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(b) +
-      ";window.__swfRuntimeSrc=" + esc(RUNTIME_SRC) + ";(0,eval)(window.__swfRuntimeSrc);swfree.boot();</scr" + "ipt></head><body></body></html>";
+      ";window.__swfRuntimeSrc=" + esc(getInlineRuntimeSrc()) + ";(0,eval)(window.__swfRuntimeSrc);</scr" + "ipt></head><body></body></html>";
   }
-  core.bootUrlFor = (abs, nested) => win.URL.createObjectURL(new win.Blob([bootstrapHtml(abs, !!nested)], { type: "text/html" }));
-  core.bootSrcdoc = (html) => bootstrapHtml(currentUrlVal, true, String(html));
-  core.injectChild = (iframe) => { try { if (core.dom && core.dom.setRawSrcdoc) core.dom.setRawSrcdoc(iframe, bootstrapHtml("about:blank", true)); else iframe.srcdoc = bootstrapHtml("about:blank", true); } catch {} };
+  core.bootUrlFor = (abs, nested, opaque) => win.URL.createObjectURL(new win.Blob([bootstrapHtml(abs, !!nested, undefined, !!opaque)], { type: "text/html" }));
+  core.bootSrcdoc = (html, opaque) => bootstrapHtml(currentUrlVal, true, String(html), !!opaque);
+  core.injectChild = (iframe, opaque) => { try { const h = bootstrapHtml("about:blank", true, undefined, !!opaque); if (core.dom && core.dom.setRawSrcdoc) core.dom.setRawSrcdoc(iframe, h); else iframe.srcdoc = h; } catch {} };
 
   const native = installNativeHide(core);
   core.native = native;

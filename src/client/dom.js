@@ -14,6 +14,9 @@ export function installDom(core) {
   const raf = win.requestAnimationFrame ? win.requestAnimationFrame.bind(win) : (fn) => win.setTimeout(fn, 16);
   const createdBlobs = [];
   const assetCache = new Map();
+  const cssCache = new Map();
+  const seenFontFaces = new Set();
+  let docGen = 0;
   function mark(el, key, val) {
     try { win.Object.defineProperty(el, key, { value: val, writable: true, configurable: true, enumerable: false }); }
     catch { el[key] = val; }
@@ -28,14 +31,30 @@ export function installDom(core) {
       try { win.URL.revokeObjectURL(createdBlobs.pop()); } catch {}
     }
     assetCache.clear();
+    cssCache.clear();
+    seenFontFaces.clear();
   }
 
   let fontQueue = [];
+  let fontActive = 0;
+  const FONT_CONC = 4;
+  function drainFonts() {
+    while (fontActive < FONT_CONC && fontQueue.length) {
+      const fn = fontQueue.shift();
+      fontActive++;
+      Promise.resolve().then(fn).catch(() => {}).finally(() => {
+        fontActive--;
+        if (revealed && fontQueue.length) drainFonts();
+      });
+    }
+  }
+  function enqueueDeferred(fn) {
+    const g = docGen;
+    fontQueue.push(() => (g === docGen ? fn() : undefined));
+    if (revealed) drainFonts();
+  }
   function flushFonts() {
-    const q = fontQueue; fontQueue = [];
-    let i = 0; const CONC = 4;
-    const next = () => { if (i >= q.length) return; const fn = q[i++]; Promise.resolve().then(fn).catch(() => {}).then(next); };
-    for (let k = 0; k < CONC; k++) next();
+    drainFonts();
   }
   function reveal() { try { const s = win.document.getElementById("swf-fouc"); if (s && s.parentNode) s.parentNode.removeChild(s); } catch {} }
   function clearQuiet() { if (quietTimer) { win.clearTimeout(quietTimer); quietTimer = null; } }
@@ -103,6 +122,16 @@ export function installDom(core) {
     }, { rootMargin: "350px 350px" });
     return lazyObserver;
   }
+  function flushLazy(el) {
+    const slot = lazyTasks.get(el);
+    if (!slot) return;
+    lazyTasks.delete(el);
+    if (lazyObserver) { try { lazyObserver.unobserve(el); } catch {} }
+    for (const k of Object.keys(slot)) {
+      const fn = slot[k];
+      if (typeof fn === "function") fn();
+    }
+  }
   function scheduleAssetLoad(el, run, slotKey = "src") {
     const isLazyImg = el && el.tagName === "IMG" && (realGetAttribute.call(el, "loading") || "").toLowerCase() === "lazy";
     if (!isLazyImg || typeof win.IntersectionObserver !== "function") { run(); return; }
@@ -120,7 +149,7 @@ export function installDom(core) {
   }
   function holdScripts() { scriptsPending++; }
   function releaseScripts() { if (scriptsPending > 0) scriptsPending--; tick(); }
-  function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; fontQueue = []; orderedScriptChain = Promise.resolve(); if (lazyObserver) { try { lazyObserver.disconnect(); } catch {} lazyObserver = null; } clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } revokeBlobs(); }
+  function resetFouc() { docGen++; pending = 0; scriptsPending = 0; revealed = false; fontQueue = []; orderedScriptChain = Promise.resolve(); if (lazyObserver) { try { lazyObserver.disconnect(); } catch {} lazyObserver = null; } clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } revokeBlobs(); }
   function revealWhenStyled() { if (hardTimer) win.clearTimeout(hardTimer); hardTimer = win.setTimeout(() => doReveal(), HARD); tick(); }
 
   const FETCH_LINK_RELS = new Set(["stylesheet", "icon", "apple-touch-icon", "mask-icon", "manifest"]);
@@ -192,7 +221,7 @@ export function installDom(core) {
     const suffix = picked.x > 0 && picked.x !== 1 ? " " + picked.x + "x" : "";
     scheduleAssetLoad(el, () => {
       if (el.__swfRealSrcset !== rawStr) return;
-      blobFor(abs, false, false).then((b) => {
+      blobFor(abs, false, false, null, "image").then((b) => {
         if (el.__swfRealSrcset === rawStr) applyFn(b + suffix);
       }).catch(() => {});
     }, "srcset");
@@ -248,7 +277,9 @@ export function installDom(core) {
           .then((b) => { if (el.__swfRealUrl === abs) applyUrl(b); })
           .catch(() => { if (done) done(); if (el.__swfRealUrl === abs) fireError(el); });
       } else if (kind === "asset") {
-        blobFor(abs, false, false)
+        const relToks = (realGetAttribute.call(el, "rel") || "").toLowerCase();
+        const assetDest = relToks.includes("icon") ? "image" : "fetch";
+        blobFor(abs, false, false, null, assetDest)
           .then((b) => { if (el.__swfRealUrl === abs) applyUrl(b); })
           .catch(() => { if (el.__swfRealUrl === abs) fireError(el); });
       }
@@ -269,7 +300,29 @@ export function installDom(core) {
 
   const relTo = (u, base) => { try { return new win.URL(u, base || core.baseUrl()).href; } catch { return String(u); } };
 
-  function deferFontFace(body, baseUrl) {
+  function destForAsset(el, tag, attr) {
+    if (tag === "img" || tag === "image" || tag === "use" || attr === "poster" || attr === "background") return "image";
+    if (tag === "video") return "video";
+    if (tag === "audio") return "audio";
+    if (tag === "source") {
+      const p = el && el.parentElement && el.parentElement.tagName && el.parentElement.tagName.toLowerCase();
+      if (p === "video") return "video";
+      if (p === "audio") return "audio";
+      if (p === "picture") return "image";
+    }
+    return "fetch";
+  }
+
+  function isNoStore(headers) {
+    for (const [k, v] of headers || []) {
+      const lk = String(k).toLowerCase();
+      if (lk === "cache-control" && /\b(?:no-store|no-cache|max-age\s*=\s*0)\b/i.test(String(v))) return true;
+      if (lk === "pragma" && /\bno-cache\b/i.test(String(v))) return true;
+    }
+    return false;
+  }
+
+  function deferFontFace(body, baseUrl, skipQueue) {
     try {
       const famM = body.match(/font-family\s*:\s*(['"]?)([^;'"}]+)\1/i);
       if (!famM) return false;
@@ -277,6 +330,7 @@ export function installDom(core) {
       const urls = [...body.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)(?:\s*format\(\s*(['"]?)([^'")]+)\3\s*\))?/gi)];
       const net = urls.filter((u) => !/^(data:|blob:|about:)/i.test(u[2]));
       if (!net.length) return false;
+      if (skipQueue) return true;
       const pick = net.find((u) => /woff2/i.test((u[4] || "") + u[2])) || net[0];
       const abs = relTo(pick[2], baseUrl);
       const desc = {};
@@ -286,10 +340,10 @@ export function installDom(core) {
       const str = g(/font-stretch\s*:\s*([^;}]+)/i); if (str) desc.stretch = str;
       const ur = g(/unicode-range\s*:\s*([^;}]+)/i); if (ur) desc.unicodeRange = ur;
       const di = g(/font-display\s*:\s*([^;}]+)/i); if (di) desc.display = di;
-      fontQueue.push(() => core.bridge.request(abs).then((res) => {
-        const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
-        const type = ctype(res.headers, "font/woff2");
-        const blob = makeBlobUrl([bytes], type);
+      const sig = family + "\0" + abs + "\0" + (desc.weight || "") + "\0" + (desc.style || "") + "\0" + (desc.stretch || "") + "\0" + (desc.unicodeRange || "");
+      if (seenFontFaces.has(sig)) return true;
+      seenFontFaces.add(sig);
+      enqueueDeferred(() => blobFor(abs, false, false, null, "font").then((blob) => {
         const ff = new win.FontFace(family.replace(/^['"]|['"]$/g, ""), "url(" + blob + ")", desc);
         return ff.load().then(() => { try { win.document.fonts.add(ff); } catch {} });
       }));
@@ -297,11 +351,12 @@ export function installDom(core) {
     } catch { return false; }
   }
 
-  async function blobifyCss(cssText, baseUrl, depth, fast) {
+  async function blobifyCss(cssText, baseUrl, depth, fast, meta) {
     if (!cssText || (depth || 0) > 4) return cssText;
     const skip = /^(data:|blob:|about:|#)/i;
+    const skipFonts = Boolean(meta && meta.skipFonts);
     if (win.FontFace && win.document.fonts) {
-      cssText = cssText.replace(/@font-face\s*\{([^}]*)\}/gi, (block, body) => (deferFontFace(body, baseUrl) ? "" : block));
+      cssText = cssText.replace(/@font-face\s*\{([^}]*)\}/gi, (block, body) => (deferFontFace(body, baseUrl, skipFonts) ? "" : block));
     }
     const imports = new Set();
     const absSet = new Set();
@@ -309,20 +364,22 @@ export function installDom(core) {
       if (skip.test(raw)) return;
       const abs = relTo(raw, baseUrl);
       if (kind === "import") { imports.add(abs); absSet.add(abs); }
-      else if (!fast) absSet.add(abs);
+      else if (fast) { if (meta) meta.deferredUrls = true; }
+      else absSet.add(abs);
     });
     const map = {};
     await Promise.all([...absSet].map(async (abs) => {
       try {
-        const res = await core.bridge.request(abs);
-        let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
-        let type = ctype(res.headers, "application/octet-stream");
-        if (imports.has(abs) || /text\/css/i.test(type)) {
-          const inner = await blobifyCss(new TextDecoder().decode(bytes), abs, (depth || 0) + 1, fast);
-          bytes = new TextEncoder().encode(inner);
-          type = "text/css";
+        if (!imports.has(abs)) {
+          map[abs] = await blobFor(abs, false, false, null, "image");
+          return;
         }
-        map[abs] = makeBlobUrl([bytes], type);
+        const res = await core.bridge.request(abs, { dest: "style" });
+        if (!res || res.status === 0 || res.status >= 400) { map[abs] = null; return; }
+        let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
+        const inner = await blobifyCss(new TextDecoder().decode(bytes), abs, (depth || 0) + 1, fast, meta);
+        bytes = new TextEncoder().encode(inner);
+        map[abs] = makeBlobUrl([bytes], "text/css");
       } catch { map[abs] = null; }
     }));
     return replaceCssUrls(cssText, (raw, kind) => {
@@ -333,26 +390,52 @@ export function installDom(core) {
     });
   }
 
-  function blobFor(abs, asCss, asJs, onSwap) {
-    if (!asCss && !asJs && !onSwap && assetCache.has(abs)) return assetCache.get(abs);
-    const p = (async () => {
-      const res = await core.bridge.request(abs, { dest: asCss ? "style" : asJs ? "script" : "fetch" });
-      if (!res || res.status === 0 || res.status >= 400) throw new Error("HTTP " + (res ? res.status : 0));
-      let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
-      let type = ctype(res.headers, asJs ? "text/javascript" : asCss ? "text/css" : "application/octet-stream");
-      if (asCss) {
-        const text = new TextDecoder().decode(bytes);
-        bytes = new TextEncoder().encode(await blobifyCss(text, abs, 0, true));
-        type = "text/css";
-        if (onSwap) fontQueue.push(() => blobifyCss(text, abs, 0, false).then((full) => { try { onSwap(makeBlobUrl([new TextEncoder().encode(full)], "text/css")); } catch {} }));
+  function blobFor(abs, asCss, asJs, onSwap, dest) {
+    if (asCss) {
+      let entryP = cssCache.get(abs);
+      if (!entryP) {
+        entryP = (async () => {
+          const res = await core.bridge.request(abs, { dest: "style" });
+          if (!res || res.status === 0 || res.status >= 400) throw new Error("HTTP " + (res ? res.status : 0));
+          if (isNoStore(res.headers) && cssCache.get(abs) === entryP) cssCache.delete(abs);
+          const text = new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0)));
+          const meta = { deferredUrls: false, skipFonts: false };
+          const fastCss = await blobifyCss(text, abs, 0, true, meta);
+          const fastUrl = makeBlobUrl([new TextEncoder().encode(fastCss)], "text/css");
+          let fullPromise = null;
+          if (meta.deferredUrls) {
+            fullPromise = new Promise((resolve) => {
+              enqueueDeferred(() => blobifyCss(text, abs, 0, false, { deferredUrls: false, skipFonts: true })
+                .then((full) => resolve(makeBlobUrl([new TextEncoder().encode(full)], "text/css")))
+                .catch(() => resolve(null)));
+            });
+          }
+          return { fastUrl, fullPromise };
+        })();
+        cssCache.set(abs, entryP);
+        entryP.catch(() => { if (cssCache.get(abs) === entryP) cssCache.delete(abs); });
       }
-      else if (asJs) { bytes = new TextEncoder().encode(core.rewrite(new TextDecoder().decode(bytes))); type = "text/javascript"; }
+      return entryP.then((entry) => {
+        if (onSwap && entry.fullPromise) {
+          entry.fullPromise.then((u) => { if (u) { try { onSwap(u); } catch {} } });
+        }
+        return entry.fastUrl;
+      });
+    }
+    const cacheKey = (asJs ? "js:" : "raw:") + abs;
+    if (assetCache.has(cacheKey)) return assetCache.get(cacheKey);
+    const reqDest = asJs ? "script" : (dest || "fetch");
+    const p = (async () => {
+      const res = await core.bridge.request(abs, { dest: reqDest });
+      if (!res || res.status === 0 || res.status >= 400) throw new Error("HTTP " + (res ? res.status : 0));
+      if (isNoStore(res.headers) && assetCache.get(cacheKey) === p) assetCache.delete(cacheKey);
+      let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
+      let type = ctype(res.headers, asJs ? "text/javascript" : reqDest === "font" ? "font/woff2" : "application/octet-stream");
+      if (asJs) { bytes = new TextEncoder().encode(core.rewrite(new TextDecoder().decode(bytes))); type = "text/javascript"; }
       return makeBlobUrl([bytes], type);
     })();
-    if (!asCss && !asJs && !onSwap) {
-      assetCache.set(abs, p);
-      p.catch(() => { if (assetCache.get(abs) === p) assetCache.delete(abs); });
-    }
+    assetCache.set(cacheKey, p);
+    p.catch(() => { if (assetCache.get(cacheKey) === p) assetCache.delete(cacheKey); });
     return p;
   }
 
@@ -442,9 +525,10 @@ export function installDom(core) {
         loadDynamicScript(el, v, (b) => realSetAttribute.call(el, realAttr, b), false);
       } else {
         const expected = (attr === "src" || attr === "xlink-href") ? v : null;
+        const assetDest = destForAsset(el, tag, attr);
         scheduleAssetLoad(el, () => {
           if (expected && el.__swfRealUrl !== expected) return;
-          blobFor(v, false, false).then((b) => {
+          blobFor(v, false, false, null, assetDest).then((b) => {
             if (!expected || el.__swfRealUrl === expected) realSetAttribute.call(el, realAttr, b);
           }).catch(() => {
             if (!expected || el.__swfRealUrl === expected) fireError(el);
@@ -494,6 +578,10 @@ export function installDom(core) {
   } catch {}
 
   const SRCDOC_NEEDS_PROXY = /<script\b|<iframe\b|<form\b|\bon[a-z]+\s*=|\b(?:src|href|srcset|action|poster)\s*=|url\s*\(|@import\b/i;
+  function isOpaqueSandbox(iframe) {
+    const sb = realGetAttribute.call(iframe, "sandbox");
+    return sb != null && !/\ballow-same-origin\b/i.test(sb);
+  }
   function canRunSrcdocScripts(iframe) {
     if ((core.depth || 0) >= 4) return false;
     const sb = realGetAttribute.call(iframe, "sandbox");
@@ -507,7 +595,22 @@ export function installDom(core) {
     const s = String(rawHtml == null ? "" : rawHtml);
     if (!needsSrcdocBoot(iframe, s)) return s;
     mark(iframe, "__swfRawSrcdoc", s);
-    return core.bootSrcdoc(s);
+    return core.bootSrcdoc(s, isOpaqueSandbox(iframe));
+  }
+
+  function ensureOpaqueBootstrap(iframe) {
+    if (!isOpaqueSandbox(iframe)) return;
+    if (iframe.__swfRawSrcdoc != null && canRunSrcdocScripts(iframe)) {
+      const cur = realGetAttribute.call(iframe, "srcdoc") || "";
+      if (cur.includes('"runtimeUrl":')) {
+        realSetAttribute.call(iframe, "srcdoc", core.bootSrcdoc(iframe.__swfRawSrcdoc, true));
+      }
+      return;
+    }
+    if (iframe.__swfRealUrl && !iframe.__swfOpaqueSrc && canRunSrcdocScripts(iframe)) {
+      mark(iframe, "__swfOpaqueSrc", 1);
+      realSetAttribute.call(iframe, "src", core.bootUrlFor(iframe.__swfRealUrl, true, true));
+    }
   }
 
   function hookFrameEl(iframe) {
@@ -522,17 +625,19 @@ export function installDom(core) {
       if (liveSrcdoc != null) {
         if (needsSrcdocBoot(iframe, liveSrcdoc)) {
           realSetAttribute.call(iframe, "srcdoc", wrapSrcdoc(iframe, liveSrcdoc));
+        } else {
+          ensureOpaqueBootstrap(iframe);
         }
         return;
       }
-      if (iframe.__swfRealUrl) return;
+      if (iframe.__swfRealUrl) { ensureOpaqueBootstrap(iframe); return; }
       const swfSrc = realGetAttribute.call(iframe, "data-swf-src");
       if (swfSrc) {
         const raw = realGetAttribute.call(iframe, "data-swf-raw-src") || swfSrc;
         mark(iframe, "__swfRealUrl", swfSrc);
         mark(iframe, "__swfRawUrl", raw);
         realRemoveAttribute.call(iframe, "data-swf-raw-src");
-        realSetAttribute.call(iframe, "src", core.bootUrlFor(swfSrc, true));
+        realSetAttribute.call(iframe, "src", core.bootUrlFor(swfSrc, true, isOpaqueSandbox(iframe)));
         return;
       }
       const liveSrc = realGetAttribute.call(iframe, "src");
@@ -541,7 +646,7 @@ export function installDom(core) {
           const abs = core.resolve(liveSrc);
           mark(iframe, "__swfRealUrl", abs);
           mark(iframe, "__swfRawUrl", liveSrc);
-          realSetAttribute.call(iframe, "src", core.bootUrlFor(abs, true));
+          realSetAttribute.call(iframe, "src", core.bootUrlFor(abs, true, isOpaqueSandbox(iframe)));
         }
         return;
       }
@@ -557,7 +662,7 @@ export function installDom(core) {
           return;
         }
       } catch {}
-      core.injectChild(iframe);
+      core.injectChild(iframe, isOpaqueSandbox(iframe));
     } catch {}
   }
 
@@ -584,12 +689,20 @@ export function installDom(core) {
         const abs = core.resolve(v);
         mark(this, "__swfRealUrl", abs);
         mark(this, "__swfRawUrl", v);
-        if (tag === "iframe") { mark(this, "__swfRawSrcdoc", null); try { realRemoveAttribute.call(this, "srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs, true)); return; }
+        if (tag === "iframe") {
+          const op = isOpaqueSandbox(this);
+          mark(this, "__swfRawSrcdoc", null);
+          mark(this, "__swfOpaqueSrc", op ? 1 : 0);
+          try { realRemoveAttribute.call(this, "srcdoc"); } catch {}
+          d.set.call(this, core.bootUrlFor(abs, true, op));
+          return;
+        }
         if (js && tag === "script") { loadDynamicScript(this, abs, (b) => d.set.call(this, b)); return; }
         if (css && tag === "link") { loadDynamicLink(this, abs, (b) => d.set.call(this, b)); return; }
+        const assetDest = destForAsset(this, tag, prop);
         scheduleAssetLoad(this, () => {
           if (this.__swfRealUrl !== abs) return;
-          blobFor(abs, false, false).then((b) => { if (this.__swfRealUrl === abs) d.set.call(this, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
+          blobFor(abs, false, false, null, assetDest).then((b) => { if (this.__swfRealUrl === abs) d.set.call(this, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
         }, prop);
       },
     });
@@ -649,6 +762,32 @@ export function installDom(core) {
             return sdDesc.set.call(this, v);
           }
           return sdDesc.set.call(this, wrapSrcdoc(this, s));
+        },
+      });
+    }
+    const sbDesc = win.Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "sandbox");
+    if (sbDesc && sbDesc.get && sbDesc.set) {
+      win.Object.defineProperty(win.HTMLIFrameElement.prototype, "sandbox", {
+        configurable: true,
+        enumerable: sbDesc.enumerable,
+        get() { return sbDesc.get.call(this); },
+        set(v) {
+          sbDesc.set.call(this, v);
+          ensureOpaqueBootstrap(this);
+        },
+      });
+    }
+  }
+  if (win.HTMLImageElement && win.HTMLImageElement.prototype) {
+    const ldDesc = win.Object.getOwnPropertyDescriptor(win.HTMLImageElement.prototype, "loading");
+    if (ldDesc && ldDesc.get && ldDesc.set) {
+      win.Object.defineProperty(win.HTMLImageElement.prototype, "loading", {
+        configurable: true,
+        enumerable: ldDesc.enumerable,
+        get() { return ldDesc.get.call(this); },
+        set(v) {
+          ldDesc.set.call(this, v);
+          if (String(v || "").toLowerCase() !== "lazy") flushLazy(this);
         },
       });
     }
@@ -718,6 +857,7 @@ export function installDom(core) {
     if (n === "src" && SRC_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
     else if (n === "srcdoc" && tag === "iframe") { mark(this, "__swfRawSrcdoc", null); }
     else if (n === "srcset" && (tag === "img" || tag === "source")) { mark(this, "__swfRealSrcset", null); }
+    else if (n === "loading" && tag === "img") { flushLazy(this); }
     else if ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag)) { mark(this, "__swfRealUrl", null); mark(this, "__swfRawUrl", null); }
     else if (n === "href" && (tag === "a" || tag === "area")) {
       mark(this, "__swfHref", null);
@@ -764,6 +904,16 @@ export function installDom(core) {
       }
       return realSetAttribute.call(this, name, value);
     }
+    if (tag === "iframe" && n === "sandbox") {
+      realSetAttribute.call(this, name, value);
+      ensureOpaqueBootstrap(this);
+      return;
+    }
+    if (tag === "img" && n === "loading") {
+      realSetAttribute.call(this, name, value);
+      if (strVal.toLowerCase() !== "lazy") flushLazy(this);
+      return;
+    }
     if (tag === "iframe" && n === "srcdoc") {
       if (!needsSrcdocBoot(this, strVal)) {
         mark(this, "__swfRawSrcdoc", null);
@@ -797,11 +947,13 @@ export function installDom(core) {
       }
       if (tag === "iframe" && n === "src") {
         const abs = core.resolve(strVal);
+        const op = isOpaqueSandbox(this);
         mark(this, "__swfRealUrl", abs);
         mark(this, "__swfRawUrl", strVal);
         mark(this, "__swfRawSrcdoc", null);
+        mark(this, "__swfOpaqueSrc", op ? 1 : 0);
         try { realRemoveAttribute.call(this, "srcdoc"); } catch {}
-        return realSetAttribute.call(this, name, core.bootUrlFor(abs, true));
+        return realSetAttribute.call(this, name, core.bootUrlFor(abs, true, op));
       }
       if ((n === "src" && SRC_TAGS.has(tag)) || ((n === "href" || n === "xlink:href") && HREF_ASSET_TAGS.has(tag))) {
         const abs = core.resolve(strVal);
@@ -809,9 +961,10 @@ export function installDom(core) {
         mark(this, "__swfRawUrl", strVal);
         if (tag === "script" && n === "src") { loadDynamicScript(this, abs, (b) => realSetAttribute.call(this, name, b)); return; }
         if (tag === "link" && n === "href") { loadDynamicLink(this, abs, (b) => realSetAttribute.call(this, name, b)); return; }
+        const assetDest = destForAsset(this, tag, n);
         scheduleAssetLoad(this, () => {
           if (this.__swfRealUrl !== abs) return;
-          blobFor(abs, false, false).then((b) => { if (this.__swfRealUrl === abs) realSetAttribute.call(this, name, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
+          blobFor(abs, false, false, null, assetDest).then((b) => { if (this.__swfRealUrl === abs) realSetAttribute.call(this, name, b); }).catch(() => { if (this.__swfRealUrl === abs) fireError(this); });
         }, n);
         return;
       }

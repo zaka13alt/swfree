@@ -3,15 +3,33 @@ import { transportRequest, transportRequestStream, bodyToArrayBuffer, toOwnedBuf
 import { RUNTIME_SRC } from "./_runtime_src.js";
 
 let SEQ = 0;
+let RUNTIME_BLOB_URL = null;
+const WRAPPED_RUNTIME = "(function(){\n" + RUNTIME_SRC + "\nif(window.__swfBoot&&typeof swfree!==\"undefined\")swfree.boot();\n})();";
 
 function esc(v) {
   return JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
 
+function getRuntimeBlobUrl() {
+  if (RUNTIME_BLOB_URL) return RUNTIME_BLOB_URL;
+  try {
+    if (typeof location !== "undefined" && location.origin && location.origin !== "null") {
+      RUNTIME_BLOB_URL = URL.createObjectURL(new Blob([WRAPPED_RUNTIME], { type: "text/javascript" }));
+    }
+  } catch {}
+  return RUNTIME_BLOB_URL;
+}
+
 function bootstrapHtml(boot) {
+  const rtUrl = getRuntimeBlobUrl();
+  if (rtUrl) {
+    const b = Object.assign({}, boot, { runtimeUrl: rtUrl });
+    return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(b) +
+      ";</scr" + "ipt><script src=" + esc(rtUrl) + "></scr" + "ipt></head><body></body></html>";
+  }
   return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(boot) +
-    ";window.__swfRuntimeSrc=" + esc(RUNTIME_SRC) +
-    ";(0,eval)(window.__swfRuntimeSrc);swfree.boot();</scr" + "ipt></head><body></body></html>";
+    ";window.__swfRuntimeSrc=" + esc(WRAPPED_RUNTIME) +
+    ";(0,eval)(window.__swfRuntimeSrc);</scr" + "ipt></head><body></body></html>";
 }
 
 export class Frame {
