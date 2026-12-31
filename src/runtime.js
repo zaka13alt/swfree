@@ -1058,7 +1058,8 @@ export function boot() {
       if (d.kind === "ws-event" && childWs.has(d.id)) {
         const target = childWs.get(d.id);
         if (d.event === "close") childWs.delete(d.id);
-        try { target.postMessage(d, "*", d.data instanceof ArrayBuffer ? [d.data] : []); } catch {}
+        try { target.postMessage(d, "*", d.data instanceof ArrayBuffer ? [d.data] : []); }
+        catch { childWs.delete(d.id); }
       }
       return;
     }
@@ -1079,7 +1080,6 @@ export function boot() {
     } else if (d.kind === "ws-send") {
       win.parent.postMessage(d, "*", d.data instanceof ArrayBuffer ? [d.data] : []);
     } else if (d.kind === "ws-close") {
-      childWs.delete(d.id);
       win.parent.postMessage(d, "*");
     }
   });

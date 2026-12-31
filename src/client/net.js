@@ -265,9 +265,10 @@ export function makeWebSocket(core) {
       else if (ev.event === "error") { this._fire("error"); }
     }
     send(data) {
-      if (typeof data === "string" || data instanceof ArrayBuffer) this._conn.send(data);
+      const isAB = data instanceof ArrayBuffer || Object.prototype.toString.call(data) === "[object ArrayBuffer]";
+      if (typeof data === "string" || isAB) this._conn.send(data);
       else if (ArrayBuffer.isView(data)) this._conn.send(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-      else if (data instanceof core.realWindow.Blob) data.arrayBuffer().then((buf) => this._conn.send(buf));
+      else if (data instanceof core.realWindow.Blob || Object.prototype.toString.call(data) === "[object Blob]") data.arrayBuffer().then((buf) => this._conn.send(buf));
       else this._conn.send(String(data));
     }
     close(code, reason) {

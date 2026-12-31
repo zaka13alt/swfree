@@ -137,8 +137,9 @@ export function makeBridge(win, port, secret) {
       post({ kind: "ws-open", id, url, protocols: protocols || [], headers: headers || [] });
       return {
         send: (data) => {
-          const out = data instanceof ArrayBuffer ? data.slice(0) : data;
-          post({ kind: "ws-send", id, data: out }, out instanceof ArrayBuffer ? [out] : []);
+          const isAB = data instanceof ArrayBuffer || Object.prototype.toString.call(data) === "[object ArrayBuffer]";
+          const out = isAB ? new Uint8Array(data).slice().buffer : data;
+          post({ kind: "ws-send", id, data: out }, isAB ? [out] : []);
         },
         close: (code, reason) => post({ kind: "ws-close", id, code, reason }),
       };
