@@ -61,7 +61,7 @@ Drop `single.html` on any static host (GitHub Pages, an R2/S3 bucket, a CDN) and
 
 > Pin a version instead of `@main` (e.g. `@0.1.0` or a commit SHA) for a stable, cache-friendly CDN URL; `@main` tracks the latest push, which jsDelivr may cache for a while.
 
-served at http://localhost (or any demo URL)/example/single.html
+served at http://localhost:8080 (or any demo URL)/example/single.html
 ## Using a real transport
 
 swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (rtls / epoxy / libcurl over Wisp). The demo uses [`rtls`](https://github.com/zaka13alt/rtls) for a real Chrome TLS/H2 fingerprint:
@@ -125,7 +125,7 @@ Pass `emulateServiceWorker: true` to `createFrame` (the demo exposes it as `?swe
 const frame = createFrame(target, { transport, emulateServiceWorker: true });
 ```
 
-> **⚠️ May be unstable.** Response bodies cross the worker boundary buffered (not streamed), so media/range responses from the SW won't seek; top-level navigation doesn't fire a SW `fetch` event; `importScripts` is inlined only for static string literals (dynamic/runtime calls are best-effort sync-XHR); the SW's `caches` live in-memory for the worker's lifetime (not persisted to disk); and heavy `install` precaches are slow over the tunnel. It makes many SW-dependent sites work; it is not a spec-complete service worker. Off by default.
+> ** ⚠ May be unstable.** Response bodies cross the worker boundary buffered (not streamed), so media/range responses from the SW won't seek; top-level navigation doesn't fire a SW `fetch` event; `importScripts` is inlined only for static string literals (dynamic/runtime calls are best-effort sync-XHR); the SW's `caches` live in-memory for the worker's lifetime (not persisted to disk); and heavy `install` precaches are slow over the tunnel. It makes many SW-dependent sites work; it is not a spec-complete service worker. Off by default.
 
 ## Known limitations (alpha)
 
