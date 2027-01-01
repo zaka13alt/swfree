@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>swfree — single file</title>
+<style>
+  :root {
+    --bg: #000000;
+    --bg2: #0b0b0b;
+    --bg3: #161616;
+    --panel: #080808;
+    --line: #222222;
+    --line2: #333333;
+    --fg: #ededed;
+    --dim: #828282;
+    --accent: #ffffff;
+    --accent2: #ffffff;
+    --gold: #c7c7c7;
+    --green: #dcdcdc;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+    background: var(--bg); color: var(--fg);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  code, kbd, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  .topbar {
+    display: flex; align-items: center; gap: 2px;
+    background: var(--bg2); border-bottom: 1px solid var(--line);
+    padding: 0 10px; height: 44px; flex: 0 0 auto;
+  }
+  .brand {
+    font-weight: 800; letter-spacing: .5px; font-size: 16px;
+    color: var(--accent); padding-right: 14px; display: flex; align-items: center; gap: 7px;
+  }
+  .brand .dot { width: 9px; height: 9px; border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, var(--accent), var(--accent2)); box-shadow: 0 0 10px var(--accent); }
+  .tabs { display: flex; gap: 2px; }
+  .tab {
+    background: transparent; color: var(--dim); border: 0; border-radius: 8px 8px 0 0;
+    padding: 11px 16px; cursor: pointer; font-size: 14px; font-weight: 600;
+    border-bottom: 2px solid transparent;
+  }
+  .tab:hover { color: var(--fg); background: var(--bg3); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--bg3); }
+  .spacer { flex: 1; }
+  .ver { color: var(--dim); font-size: 12px; }
+  .ver b { color: var(--gold); }
+  .pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--bg3);
+    border: 1px solid var(--line2); color: var(--dim); }
+  .pill b { color: var(--green); }
+
+  .view { flex: 1; min-height: 0; display: none; flex-direction: column; }
+  .view.active { display: flex; }
+
+  .chrome { display: flex; gap: 7px; padding: 8px 10px; background: var(--bg2);
+    border-bottom: 1px solid var(--line); align-items: center; flex: 0 0 auto; }
+  .nav { background: var(--bg3); color: var(--fg); border: 1px solid var(--line2);
+    border-radius: 8px; width: 34px; height: 34px; cursor: pointer; font-size: 15px; line-height: 1; }
+  .nav:hover { background: var(--line2); }
+  .addr { flex: 1; padding: 9px 13px; border-radius: 9px; border: 1px solid var(--line2);
+    background: var(--panel); color: var(--fg); font-size: 13px; }
+  .addr:focus { outline: none; border-color: var(--accent); }
+  .btn { background: #f0f0f0; color: #000; border: 0;
+    border-radius: 9px; padding: 9px 16px; cursor: pointer; font-weight: 700; font-size: 13px; }
+  .btn:hover { background: #fff; }
+  #status { font-size: 12px; color: var(--dim); min-width: 44px; text-align: center; }
+
+  .browser-wrap { position: relative; flex: 1; min-height: 0; }
+  #view { border: 0; width: 100%; height: 100%; background: #fff; display: block; }
+
+  .welcome { position: absolute; inset: 0; overflow: auto; background: var(--bg);
+    padding: 54px clamp(20px, 8vw, 120px); }
+  .welcome.hidden { display: none; }
+  .welcome h1 { font-size: 34px; margin: 0 0 6px; }
+  .welcome h1 .g { color: #fff; }
+  .welcome .sub { color: var(--dim); font-size: 13px; margin-bottom: 26px; }
+  .welcome h2 { font-size: 17px; margin: 26px 0 6px; color: var(--accent); }
+  .welcome p { color: #c4cad6; max-width: 760px; margin: 8px 0; }
+  .welcome code { background: var(--bg3); padding: 1px 6px; border-radius: 5px; color: var(--gold); font-size: 12.5px; }
+  .welcome .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px; max-width: 900px; margin: 18px 0; }
+  .card { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .card h3 { margin: 0 0 6px; font-size: 14px; color: var(--fg); }
+  .card p { font-size: 12.5px; color: var(--dim); margin: 0; }
+  .welcome a { color: var(--accent); }
+
+  .settings { padding: 30px clamp(20px, 6vw, 80px); overflow: auto; }
+  .settings h2 { font-size: 18px; color: var(--accent); margin: 0 0 14px; }
+  .srow { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    padding: 13px 0; border-bottom: 1px solid var(--line); max-width: 760px; }
+  .srow .k { font-weight: 600; }
+  .srow .d { color: var(--dim); font-size: 12.5px; margin-top: 2px; max-width: 440px; }
+  .srow .v { color: var(--gold); font-size: 13px; }
+  .wisp-input { padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line2);
+    background: var(--panel); color: var(--fg); font-size: 12.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-width: 300px; }
+  .wisp-input:focus { outline: none; border-color: var(--accent); }
+  .switch { position: relative; width: 42px; height: 24px; background: var(--line2);
+    border-radius: 999px; cursor: pointer; transition: background .15s; flex: 0 0 auto; }
+  .switch.on { background: #777; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+    border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch.on::after { left: 21px; }
+  .settings a { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <span class="brand"><span class="dot"></span>swfree</span>
+  <div class="tabs">
+    <button class="tab active" data-view="browser">Browser</button>
+    <button class="tab" data-view="settings">Settings</button>
+  </div>
+  <span class="spacer"></span>
+  <span class="pill">transport <b id="tpill">…</b></span>
+  <span class="ver">v<b id="verlbl">—</b></span>
+</div>
+
+<section class="view active" id="view-browser">
+  <div class="chrome">
+    <button class="nav" id="back" title="Back">&#8592;</button>
+    <button class="nav" id="fwd" title="Forward">&#8594;</button>
+    <button class="nav" id="reload" title="Reload">&#8635;</button>
+    <input class="addr" id="bar" placeholder="Enter a URL and press Enter" spellcheck="false" value="https://example.com">
+    <button class="btn" id="go">Go</button>
+    <span id="status"></span>
+  </div>
+  <div class="browser-wrap">
+    <iframe id="view"></iframe>
+    <div class="welcome" id="welcome">
+      <h1>swfree &mdash; <span class="g">single file</span></h1>
+      <div class="sub">One HTML file. The engine and transport load from a CDN; all it needs is a Wisp endpoint.</div>
+      <p>This page is fully self-contained &mdash; no local build, no server of its own. It pulls <code>swfree</code>
+      and <code>rtls</code> straight from jsDelivr and dials out through the Wisp endpoint set in <b>Settings</b>
+      (default <code id="welcome-wisp">&hellip;</code>). Because swfree uses <b>no service worker</b>, the whole
+      engine is just a script &mdash; so a single static HTML file on any host is enough.</p>
+      <div class="cards">
+        <div class="card"><h3>Self-contained</h3><p>Drop this one file on any static host (Pages, a bucket, a CDN). No build step, no backend.</p></div>
+        <div class="card"><h3>Your own Wisp</h3><p>Defaults to the demo Wisp server; change it to your own endpoint in <b>Settings</b>, then Save &amp; reload.</p></div>
+        <div class="card"><h3>Real Chrome TLS</h3><p><code>rtls</code> emits a genuine Chrome JA4/H2 fingerprint over Wisp &mdash; no service worker, no WASM rewriter.</p></div>
+      </div>
+      <h2>Transport</h2>
+      <p>This demo uses <b>rtls</b> (Rust/BoringSSL Chrome-TLS + HTTP/2 over Wisp) loaded from jsDelivr. There is no
+      server-side relay fallback here &mdash; a single static file has no backend &mdash; so if rtls can't reach the
+      Wisp endpoint, check the address in <b>Settings</b>.</p>
+      <p style="color:var(--dim);font-size:12.5px;margin-top:22px">
+        <a href="https://github.com/zaka13alt/swfree" target="_blank" rel="noopener">GitHub repository</a>
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="view settings" id="view-settings">
+  <h2>Settings</h2>
+  <div class="srow">
+    <div>
+      <div class="k">Wisp endpoint</div>
+      <div class="d">WebSocket endpoint the transport dials out through. Point it at your own Wisp server, then Save &amp; reload. Saved in this browser.</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex:0 0 auto">
+      <input class="wisp-input" id="set-wisp-input" spellcheck="false" placeholder="wss://host/wisp/">
+      <button class="btn" id="set-wisp-save">Save &amp; reload</button>
+    </div>
+  </div>
+  <div class="srow">
+    <div><div class="k">Transport</div><div class="d">The active proxy transport for this session.</div></div>
+    <div class="v" id="set-transport">&hellip;</div>
+  </div>
+  <div class="srow">
+    <div><div class="k">Emulate service workers</div><div class="d">Experimental: run a page's service worker in a real Worker realm. May be unstable. Applies on next navigation.</div></div>
+    <div class="switch" id="set-swemu"></div>
+  </div>
+  <div class="srow">
+    <div><div class="k">Engine</div><div class="d">swfree + rtls loaded from jsDelivr (<code>cdn.jsdelivr.net/gh/zaka13alt</code>).</div></div>
+    <div class="v" id="set-ver">&hellip;</div>
+  </div>
+  <div class="srow" style="border:0">
+    <div><div class="k">Reset Wisp endpoint</div><div class="d">Restore the default Wisp endpoint and reload.</div></div>
+    <div class="v"><a href="#" id="set-reset">Reset to default</a></div>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/gh/zaka13alt/swfree@main/dist/swfree.js"></script>
+<script type="module">
+  import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
+
+  const DEFAULT_WISP = "wss://swfree.zaka13.com/wisp/";
+  const wispUrl = (localStorage.getItem("swfree.wisp") || DEFAULT_WISP).trim();
+  let swemu = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get("swemu") || "")
+    || localStorage.getItem("swfree.swemu") === "1";
+
+  const $ = (id) => document.getElementById(id);
+
+  document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + t.dataset.view));
+  });
+
+  $("set-wisp-input").value = wispUrl;
+  $("welcome-wisp").textContent = wispUrl;
+  $("set-wisp-save").onclick = () => {
+    const v = $("set-wisp-input").value.trim();
+    if (v) localStorage.setItem("swfree.wisp", v); else localStorage.removeItem("swfree.wisp");
+    location.reload();
+  };
+  $("set-reset").onclick = (e) => { e.preventDefault(); localStorage.removeItem("swfree.wisp"); location.reload(); };
+
+  const swSwitch = $("set-swemu");
+  swSwitch.classList.toggle("on", swemu);
+  swSwitch.onclick = () => {
+    swemu = !swemu;
+    swSwitch.classList.toggle("on", swemu);
+    localStorage.setItem("swfree.swemu", swemu ? "1" : "0");
+  };
+
+  const bar = $("bar"), status = $("status"), welcome = $("welcome");
+  let frame = null;
+  function navigate() { if (!frame) return; welcome.classList.add("hidden"); status.textContent = "…"; frame.go(bar.value.trim()); }
+  $("go").onclick = navigate;
+  bar.addEventListener("keydown", (e) => { if (e.key === "Enter") navigate(); });
+  $("back").onclick = () => frame && frame.back();
+  $("fwd").onclick = () => frame && frame.forward();
+  $("reload").onclick = () => frame && frame.reload();
+
+  (async function () {
+    status.textContent = "starting…";
+    $("tpill").textContent = "starting";
+
+    const ver = (window.SWFree && SWFree.VERSION) || "?";
+    $("verlbl").textContent = ver;
+    $("set-ver").textContent = ver;
+
+    let upstream = null;
+    try {
+      upstream = new RtlsTransport({ wisp: wispUrl });
+      await upstream.init();
+    } catch (e) {
+      console.error("[swfree] rtls failed to start:", e && e.message || e);
+      status.textContent = "transport failed";
+      $("tpill").innerHTML = "<b>failed</b>";
+      $("set-transport").textContent = "rtls — failed to start (check the Wisp endpoint in Settings)";
+      welcome.classList.remove("hidden");
+      return;
+    }
+
+    $("tpill").innerHTML = "<b>rtls</b>";
+    $("set-transport").textContent = "rtls (Chrome-TLS + HTTP/2 over Wisp) → " + wispUrl;
+
+    frame = SWFree.createFrame($("view"), { transport: upstream, emulateServiceWorker: swemu });
+    frame.on("navigate", (url) => { bar.value = url; status.textContent = "rtls"; welcome.classList.add("hidden"); });
+    status.textContent = "rtls";
+  })();
+</script>
+</body>
+</html>

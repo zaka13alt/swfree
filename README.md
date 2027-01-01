@@ -40,6 +40,26 @@ It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target s
 
 > Both the Wisp endpoint and the `/__fetch` relay are **dev-only open relays**: they will proxy any URL for any caller. Do not leave them exposed on a public host.
 
+## Single file (from a CDN)
+
+Because swfree uses **no service worker**, the whole engine is just a script — so a working proxy can be **one static HTML file** with nothing to build and no backend of its own. [`example/single.html`](example/single.html) is exactly that: it loads `swfree` and [`rtls`](https://github.com/zaka13alt/rtls) straight from jsDelivr and only needs a Wisp endpoint to reach out through.
+
+```html
+<script src="https://cdn.jsdelivr.net/gh/zaka13alt/swfree@main/dist/swfree.js"></script>
+<script type="module">
+  import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
+  const t = new RtlsTransport({ wisp: "wss://swfree.zaka13.com/wisp/" });
+  await t.init();
+  SWFree.createFrame(document.getElementById("view"), { transport: t }).go("https://example.com");
+</script>
+```
+
+Drop `single.html` on any static host (GitHub Pages, an R2/S3 bucket, a CDN) and it works — there is no server to run, since the transport dials out over Wisp from the client. It defaults to the demo Wisp server `wss://swfree.zaka13.com/wisp/` and lets you change it under **Settings → Wisp endpoint** (saved in `localStorage`, applied on reload) to point at your own server. Unlike the full `example/index.html`, there is **no `/__fetch` relay fallback** — a standalone file has no backend — so if rtls can't reach the Wisp endpoint, fix the address in Settings.
+
+> Pin a version instead of `@main` (e.g. `@0.1.0` or a commit SHA) for a stable, cache-friendly CDN URL; `@main` tracks the latest push, which jsDelivr may cache for a while.
+
+Served locally by the demo server at <http://localhost:8080/example/single.html>.
+
 ## Using a real transport
 
 swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (rtls / epoxy / libcurl over Wisp). The demo uses [`rtls`](https://github.com/zaka13alt/rtls) for a real Chrome TLS/H2 fingerprint:
