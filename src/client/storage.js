@@ -39,10 +39,25 @@ export function installStorage(core) {
     return api;
   }
 
+  function memStorage() {
+    const m = new Map();
+    return {
+      getItem(k) { return m.has(k) ? m.get(k) : null; },
+      setItem(k, v) { m.set(String(k), String(v)); },
+      removeItem(k) { m.delete(k); },
+      clear() { m.clear(); },
+      key(i) { const ks = Array.from(m.keys()); return i >= 0 && i < ks.length ? ks[i] : null; },
+      get length() { return m.size; },
+    };
+  }
+  function usable(s) { if (!s) return false; try { const k = "__swf_probe"; s.setItem(k, "1"); s.removeItem(k); return true; } catch { return false; } }
+
   let realLS = null, realSS = null, realIDB = null;
   try { realLS = win.localStorage; } catch {}
   try { realSS = win.sessionStorage; } catch {}
   try { realIDB = win.indexedDB; } catch {}
+  if (!usable(realLS)) realLS = memStorage();
+  if (!usable(realSS)) realSS = memStorage();
 
   const JAR_KEY = "__swf_cookiejar_v1";
 
