@@ -44,6 +44,8 @@ It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target s
 
 Because swfree uses **no service worker**, the whole engine is just a script — so a working proxy can be **one static HTML file** with nothing to build and no backend of its own. [`example/single.html`](example/single.html) is exactly that: it loads `swfree` and [`rtls`](https://github.com/zaka13alt/rtls) straight from jsDelivr and only needs a Wisp endpoint to reach out through.
 
+**Try it live:** <https://swfree.zaka13.com/example/single.html>
+
 ```html
 <script src="https://cdn.jsdelivr.net/gh/zaka13alt/swfree@main/dist/swfree.js"></script>
 <script type="module">

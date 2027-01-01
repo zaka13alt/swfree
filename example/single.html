@@ -192,9 +192,16 @@
   import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
 
   const DEFAULT_WISP = "wss://swfree.zaka13.com/wisp/";
-  const wispUrl = (localStorage.getItem("swfree.wisp") || DEFAULT_WISP).trim();
+  const store = (() => {
+    try { const k = "__swf_probe"; localStorage.setItem(k, "1"); localStorage.removeItem(k); return localStorage; }
+    catch {
+      const m = Object.create(null);
+      return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; } };
+    }
+  })();
+  const wispUrl = (store.getItem("swfree.wisp") || DEFAULT_WISP).trim();
   let swemu = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get("swemu") || "")
-    || localStorage.getItem("swfree.swemu") === "1";
+    || store.getItem("swfree.swemu") === "1";
 
   const $ = (id) => document.getElementById(id);
 
@@ -207,17 +214,17 @@
   $("welcome-wisp").textContent = wispUrl;
   $("set-wisp-save").onclick = () => {
     const v = $("set-wisp-input").value.trim();
-    if (v) localStorage.setItem("swfree.wisp", v); else localStorage.removeItem("swfree.wisp");
+    if (v) store.setItem("swfree.wisp", v); else store.removeItem("swfree.wisp");
     location.reload();
   };
-  $("set-reset").onclick = (e) => { e.preventDefault(); localStorage.removeItem("swfree.wisp"); location.reload(); };
+  $("set-reset").onclick = (e) => { e.preventDefault(); store.removeItem("swfree.wisp"); location.reload(); };
 
   const swSwitch = $("set-swemu");
   swSwitch.classList.toggle("on", swemu);
   swSwitch.onclick = () => {
     swemu = !swemu;
     swSwitch.classList.toggle("on", swemu);
-    localStorage.setItem("swfree.swemu", swemu ? "1" : "0");
+    store.setItem("swfree.swemu", swemu ? "1" : "0");
   };
 
   const bar = $("bar"), status = $("status"), welcome = $("welcome");
