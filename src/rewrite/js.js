@@ -24,6 +24,7 @@ const IDENT_MAP = {
   localStorage: NS + ".localStorage",
   sessionStorage: NS + ".sessionStorage",
   indexedDB: NS + ".indexedDB",
+  eval: NS + ".eval",
 };
 
 const PARSE_OPTS = {
@@ -315,10 +316,13 @@ export function rewriteJs(code, opts = {}) {
       }
     }
 
-    if (node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "eval" && !declared("eval") && node.arguments.length) {
-      const a0 = node.arguments[0];
-      addEdit(a0.start, a0.start, NS + ".js(", 0);
-      addEdit(a0.end, a0.end, ")", 2);
+    if (node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "eval" && !declared("eval")) {
+      cover(node.callee.start, node.callee.end);
+      if (node.arguments.length) {
+        const a0 = node.arguments[0];
+        addEdit(a0.start, a0.start, NS + ".js(", 0);
+        addEdit(a0.end, a0.end, ")", 2);
+      }
       return;
     }
 
@@ -336,6 +340,7 @@ export function rewriteJs(code, opts = {}) {
       if (!Object.prototype.hasOwnProperty.call(IDENT_MAP, name)) return;
       if (declared(name)) return;
       if (!isReference(node, parent, key)) return;
+      if (name === "eval" && isAssignTarget(node, parent, key)) return;
       addEdit(node.start, node.end, IDENT_MAP[name]);
     }
   }
@@ -380,13 +385,18 @@ export function rewriteJs(code, opts = {}) {
 
   if (!edits.length) return code;
   edits.sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]) || (b[3] - a[3]));
-  let out = code;
+  const parts = [];
   let lastStart = Infinity;
+  let cursor = code.length;
   for (const [start, end, text] of edits) {
     if (end > lastStart) continue;
-    out = out.slice(0, start) + text + out.slice(end);
+    if (end < cursor) parts.push(code.slice(end, cursor));
+    parts.push(text);
+    cursor = start;
     lastStart = start;
   }
+  if (cursor > 0) parts.push(code.slice(0, cursor));
+  const out = parts.reverse().join("");
   if (!tryParse(out)) return code;
   return out;
 }

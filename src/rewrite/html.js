@@ -11,6 +11,7 @@ const URL_ATTRS = {
 
 const AUTOLOAD = new Set(["img", "script", "link", "source", "video", "audio", "iframe", "embed", "track", "object", "image", "use", "input"]);
 const STRIP = ["integrity", "nonce", "crossorigin"];
+let sidSeq = 0;
 
 function parseMetaRefresh(content, core) {
   const s = String(content || "").trim();
@@ -32,7 +33,6 @@ export function rewriteHtmlDoc(html, core) {
   const scripts = [];
   const importmap = {};
   let metaRefresh = null;
-  let sidSeq = 0;
 
   for (const ns of doc.querySelectorAll("noscript")) {
     if (ns.firstElementChild) ns.textContent = ns.innerHTML;
@@ -66,21 +66,28 @@ export function rewriteHtmlDoc(html, core) {
       const raw = el.getAttribute(attr);
       if (!raw || /^(data:|blob:|javascript:|mailto:|tel:|#)/i.test(raw)) continue;
       const abs = core.resolve(raw);
-      el.setAttribute("data-swf-" + attr.replace(":", "-"), abs);
+      const attrKey = attr.replace(":", "-");
+      el.setAttribute("data-swf-" + attrKey, abs);
       if (tag === "a" || tag === "area") { el.setAttribute("data-swf-raw-href", raw); el.setAttribute("data-swf-href", abs); el.setAttribute(attr, "javascript:void(0)"); continue; }
       if (tag === "form") { el.setAttribute("data-swf-action", abs); el.removeAttribute(attr); continue; }
+      if (attr === "src" || attr === "href" || attr === "xlink:href") el.setAttribute("data-swf-raw-" + attrKey, raw);
       if (AUTOLOAD.has(tag)) el.removeAttribute(attr);
     }
 
     if (el.hasAttribute("srcset")) {
-      const abs = el.getAttribute("srcset").split(",").map((part) => {
-        const seg = part.trim().split(/\s+/);
-        if (seg[0]) seg[0] = core.resolve(seg[0]);
-        return seg.join(" ");
-      }).join(", ");
-      el.setAttribute("data-swf-srcset", abs);
+      const rawSrcset = el.getAttribute("srcset");
+      el.setAttribute("data-swf-raw-srcset", rawSrcset);
+      el.setAttribute("data-swf-srcset", rawSrcset);
       el.removeAttribute("srcset");
     }
+    if (tag === "iframe" && el.hasAttribute("srcdoc")) {
+      const sd = el.getAttribute("srcdoc");
+      if (sd && !sd.includes("window.__swfBoot=")) {
+        el.setAttribute("data-swf-srcdoc", sd);
+        el.removeAttribute("srcdoc");
+      }
+    }
+    if (tag === "link" && el.hasAttribute("imagesrcset")) el.removeAttribute("imagesrcset");
 
     if (tag === "style" && el.textContent) el.textContent = core.rewriteCss(el.textContent);
     if (el.hasAttribute("style")) el.setAttribute("style", core.rewriteCss(el.getAttribute("style")));
@@ -93,6 +100,13 @@ export function rewriteHtmlDoc(html, core) {
         el.setAttribute("data-swf-neutralized", "1");
         continue;
       }
+      if (el.hasAttribute("nomodule")) {
+        el.textContent = "";
+        el.removeAttribute("data-swf-src");
+        el.removeAttribute("data-swf-raw-src");
+        el.setAttribute("data-swf-neutralized", "1");
+        continue;
+      }
       const runnable = type === "" || type === "text/javascript" || type === "application/javascript" || type === "module" || type === "text/ecmascript";
       if (runnable) {
         const sid = "s" + (++sidSeq);
@@ -100,6 +114,7 @@ export function rewriteHtmlDoc(html, core) {
           sid,
           external: el.hasAttribute("data-swf-src"),
           src: el.getAttribute("data-swf-src") || null,
+          rawSrc: el.getAttribute("data-swf-raw-src") || null,
           text: el.textContent || "",
           module: type === "module",
           async: el.hasAttribute("async"),
@@ -107,6 +122,7 @@ export function rewriteHtmlDoc(html, core) {
         });
         el.textContent = "";
         el.removeAttribute("data-swf-src");
+        el.removeAttribute("data-swf-raw-src");
         el.setAttribute("data-swf-sid", sid);
         el.setAttribute("data-swf-neutralized", "1");
       }

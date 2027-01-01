@@ -47,11 +47,17 @@ export function installNativeHide(core) {
   } catch {}
 
   const realOwnKeys = win.Reflect && win.Reflect.ownKeys;
+  const realGOPD = win.Object.getOwnPropertyDescriptor;
   if (realOwnKeys) {
     try {
       win.Reflect.ownKeys = label(function ownKeys(o) {
         const k = realOwnKeys(o);
-        if (isWinLike(o)) return k.filter((n) => !(typeof n === "string" && HIDDEN.has(n)));
+        if (isWinLike(o)) {
+          return k.filter((n) => {
+            if (!(typeof n === "string" && HIDDEN.has(n))) return true;
+            try { const d = realGOPD(o, n); return Boolean(d && !d.configurable); } catch { return false; }
+          });
+        }
         return k;
       }, "ownKeys");
     } catch {}
