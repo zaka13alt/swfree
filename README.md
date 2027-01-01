@@ -1,44 +1,45 @@
 # swfree
 
-A service-worker-free web proxy. It rewrites a page's JavaScript with an [acorn](https://github.com/acornjs/acorn) AST pass and installs in-frame API shims, so it proxies without a `ServiceWorker` and without a WASM rewriter. Transports plug in through the [`proxy-transports`](https://www.npmjs.com/package/@mercuryworkshop/proxy-transports) interface, and it exposes a small Scramjet-style frame API.
+A service-worker-free proxy. It rewrites a page's JavaScript with [acorn](https://github.com/acornjs/acorn). Transports plug in through the [`proxy-transports`](https://www.npmjs.com/package/@mercuryworkshop/proxy-transports) interface, and it exposes a Scramjet-style frame creator.
+JS, HTML, and CSS are rewritten so pages don't break out
 
-> ## ⚠️ Alpha
-> swfree is **early alpha**. It is a from-scratch experiment and **most real websites will not work yet** — expect broken layouts, failed logins, dead scripts, and sites that render blank. Simple and static pages work best. Do not rely on it for anything. Interfaces will change without notice.
+> ## ⚠ Alpha
+> swfree is **alpha**. **most real websites will not work yet** — expect broken pages that don't render at all, break, or fail on bot checks.
 
 ## Live demo
 
-A hosted instance runs at **<https://swfree.zaka13.com/>** — type a URL and press Enter. It uses [`rtls`](https://github.com/zaka13alt/rtls) over Wisp — a Rust/BoringSSL transport that emits a real **Chrome JA4 + HTTP/2 fingerprint**, so TLS-fingerprinting sites don't bail — no service worker. It's a best-effort alpha demo: it may be slow, break on many sites, or go down. Please don't abuse it.
+A demo runs at **<https://swfree.zaka13.com/>** — type a URL and press Enter. It uses [`rtls`](https://github.com/zaka13alt/rtls) over Wisp.
 
 ## Why no service worker
 
-Service workers are easy to detect, get unregistered by some filters, and need a secure context + scope gymnastics. swfree does all of its work inside the page:
+Service workers are easy to detect, get unregistered by some extensions/fiilters, and need a secure context + a massive amount of files for one deploy swfree does all of its rewrites inside the page:
 
-- The **parent page** holds the transport and the frame API.
-- The proxied page lives in a `blob:` **iframe**. Its injected runtime asks the parent for bytes over `postMessage` (transferring `ArrayBuffer`s), so every blob URL it creates belongs to the frame's own origin.
+- The **actual page** holds the transport and the frame API.
+- The loaded page lives in a `blob:` **iframe**. Its scripts injeted asks the parent for fetches over `postMessage` (transferring `ArrayBuffer`s), so every blob URL it creates belongs to the frame's own origin.
 - All rewriting (HTML, CSS, and acorn JS) happens in-frame.
 
 ## Quick start
 
 ```bash
-npm install
+npm install           # -> install
 npm run build        # -> dist/swfree.js  (single file)
 node server.mjs      # demo server on http://localhost:8080
 ```
 
-Open <http://localhost:8080>, type a URL, press Enter.
+Open <http://localhost:8080>, type a link, press Enter.
 
 ### Demo server
 
-`server.mjs` serves the example and `dist/`, and runs a **Wisp server** ([`@mercuryworkshop/wisp-js`](https://www.npmjs.com/package/@mercuryworkshop/wisp-js)) at `ws(s)://<host>/wisp/`. The example (`example/index.html`) loads [`rtls`](https://github.com/zaka13alt/rtls) as an ES module from jsDelivr (the `.wasm` auto-resolves alongside it) and talks to that endpoint, so the demo does real **Chrome-TLS + HTTP/2 over Wisp** — the handshake runs client-side in BoringSSL/wasm, so the JA4/H2 fingerprint is Chrome's regardless of the exit IP, no service worker involved.
+`server.mjs` serves the example and `dist/`, and runs a **Wisp server** ([`@mercuryworkshop/wisp-js`](https://www.npmjs.com/package/@mercuryworkshop/wisp-js)) at `ws(s)://<host>/wisp/`. The example (`example/index.html`) loads [`rtls`](https://github.com/zaka13alt/rtls) as an ES module from jsDelivr.
 
 ```bash
 node server.mjs 8080            # port (default 8080)
 node server.mjs 8080 127.0.0.1  # port + bind host
 ```
 
-It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target server-side; status + headers travel in `x-swf-*` response headers). The example falls back to this `serverTransport()` only if rtls can't start. The status chip shows which transport is live (`rtls` or `relay`).
+It also keeps a server-side fetcher, `POST /__fetch?url=…` (fetches the target server-side; status + headers travel in `x-swf-*` response headers). The example falls back to this `serverTransport()` only if rtls can't start. The status chip shows which transport is live (`rtls` or `relay`).
 
-> Both the Wisp endpoint and the `/__fetch` relay are **dev-only open relays**: they will proxy any URL for any caller. Do not leave them exposed on a public host.
+> Both the Wisp endpoint and the `/__fetch` relay are **open relays**: they will proxy any URL for any caller. Do not leave them exposed on a public host.
 
 ## Single file (from a CDN)
 
@@ -52,16 +53,15 @@ Because swfree uses **no service worker**, the whole engine is just a script —
   import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
   const t = new RtlsTransport({ wisp: "wss://swfree.zaka13.com/wisp/" });
   await t.init();
-  SWFree.createFrame(document.getElementById("view"), { transport: t }).go("https://example.com");
+  SWFree.createFrame(document.getElementById("view"), { transport: t }).go("https://ifconfig.me"); # -> this shows IP and headers, good for testing it can be a element or anything that takes a URL.
 </script>
 ```
 
-Drop `single.html` on any static host (GitHub Pages, an R2/S3 bucket, a CDN) and it works — there is no server to run, since the transport dials out over Wisp from the client. It defaults to the demo Wisp server `wss://swfree.zaka13.com/wisp/` and lets you change it under **Settings → Wisp endpoint** (saved in `localStorage`, applied on reload) to point at your own server. Unlike the full `example/index.html`, there is **no `/__fetch` relay fallback** — a standalone file has no backend — so if rtls can't reach the Wisp endpoint, fix the address in Settings.
+Drop `single.html` on any static host (GitHub Pages, an R2/S3 bucket, a CDN) and it works — there is no server to run, since the transport dials out over Wisp from the client. It defaults to the Wisp server `wss://swfree.zaka13.com/wisp/` and lets you change it under **Settings → Wisp endpoint** (saved in `localStorage`, applied on reload) to point at your own server. Unlike the full `example/index.html`, there is **no `/__fetch` fallback** — a standalone file has no backend — so if rtls can't reach the Wisp endpoint, fix the address in Settings.
 
 > Pin a version instead of `@main` (e.g. `@0.1.0` or a commit SHA) for a stable, cache-friendly CDN URL; `@main` tracks the latest push, which jsDelivr may cache for a while.
 
-Served locally by the demo server at <http://localhost:8080/example/single.html>.
-
+served at http://localhost (or any demo URL)/example/single.html
 ## Using a real transport
 
 swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (rtls / epoxy / libcurl over Wisp). The demo uses [`rtls`](https://github.com/zaka13alt/rtls) for a real Chrome TLS/H2 fingerprint:
