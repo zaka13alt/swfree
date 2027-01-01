@@ -172,7 +172,9 @@ async function rawTransportCall(transport, { url, method = "GET", headers = [], 
       }
     }
     const normHeaders = normalizeHeaders(res.rawHeaders && res.rawHeaders.length ? res.rawHeaders : res.headers);
-    return { status: res.status, statusText: res.statusText || "", headers: normHeaders, body: readBody ? buf : res.body };
+    const bodyLen = readBody ? (buf ? buf.byteLength : 0) : (res.body && (res.body.byteLength || res.body.length) || 0);
+    const status = (res.status === 0 && bodyLen > 0) ? 200 : res.status;
+    return { status, statusText: res.statusText || "", headers: normHeaders, body: readBody ? buf : res.body };
   };
   return readBody ? withOriginSlot(remote.origin, requestPriority(reqHeaders), signal, exec) : exec();
 }

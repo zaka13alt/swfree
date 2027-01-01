@@ -100,6 +100,13 @@ export function rewriteHtmlDoc(html, core) {
         el.setAttribute("data-swf-neutralized", "1");
         continue;
       }
+      if (el.hasAttribute("nomodule")) {
+        el.textContent = "";
+        el.removeAttribute("data-swf-src");
+        el.removeAttribute("data-swf-raw-src");
+        el.setAttribute("data-swf-neutralized", "1");
+        continue;
+      }
       const runnable = type === "" || type === "text/javascript" || type === "application/javascript" || type === "module" || type === "text/ecmascript";
       if (runnable) {
         const sid = "s" + (++sidSeq);

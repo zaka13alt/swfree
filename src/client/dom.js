@@ -237,6 +237,7 @@ export function installDom(core) {
   function loadDynamicScript(el, abs, applyUrl, allowOrder = true) {
     win.queueMicrotask(() => {
       if (el.__swfRealUrl !== abs) return;
+      if (el.noModule || realGetAttribute.call(el, "nomodule") != null) return;
       const typeLow = (el.type || realGetAttribute.call(el, "type") || "").toLowerCase().split(";")[0].trim();
       if (!RUNNABLE_SCRIPT_TYPES.has(typeLow)) return;
       const isMod = typeLow === "module";
@@ -1083,6 +1084,149 @@ export function installDom(core) {
     }
     return realSetAttribute.call(this, name, value);
   }, "setAttribute");
+
+  try {
+    const realTextContentDesc = win.Node && win.Node.prototype ? win.Object.getOwnPropertyDescriptor(win.Node.prototype, "textContent") : null;
+    const isInlineClassicScript = (el) => {
+      if (!el || el.__swfDone || el.__swfRealUrl || realGetAttribute.call(el, "src") != null) return false;
+      if (el.noModule || realGetAttribute.call(el, "nomodule") != null) return false;
+      const typeLow = (el.type || realGetAttribute.call(el, "type") || "").toLowerCase().split(";")[0].trim();
+      return RUNNABLE_SCRIPT_TYPES.has(typeLow) && typeLow !== "module";
+    };
+    const rewriteInlineScriptEl = (el) => {
+      if (!isInlineClassicScript(el)) return;
+      const txt = realTextContentDesc && realTextContentDesc.get ? realTextContentDesc.get.call(el) : el.textContent;
+      if (!txt || !txt.trim()) return;
+      mark(el, "__swfDone", 1);
+      const rw = core.rewrite(txt);
+      if (rw !== txt) {
+        if (realTextContentDesc && realTextContentDesc.set) realTextContentDesc.set.call(el, rw);
+        else el.textContent = rw;
+      }
+    };
+    const prepareInsertedNode = (parent, node) => {
+      if (!node || typeof node !== "object") return;
+      if (parent && parent.nodeType === 1 && parent.tagName === "SCRIPT" && node.nodeType === 3) {
+        if (isInlineClassicScript(parent) && node.nodeValue && node.nodeValue.trim()) {
+          mark(parent, "__swfDone", 1);
+          const rw = core.rewrite(node.nodeValue);
+          if (rw !== node.nodeValue) node.nodeValue = rw;
+        }
+        return;
+      }
+      if (node.nodeType === 1) {
+        if (node.tagName === "SCRIPT") rewriteInlineScriptEl(node);
+        else if (node.firstElementChild) {
+          const sc = node.getElementsByTagName("script");
+          for (let i = 0; i < sc.length; i++) rewriteInlineScriptEl(sc[i]);
+        }
+      } else if (node.nodeType === 11 && node.firstElementChild) {
+        const sc = node.querySelectorAll("script");
+        for (let i = 0; i < sc.length; i++) rewriteInlineScriptEl(sc[i]);
+      }
+    };
+    const NP = win.Node && win.Node.prototype;
+    if (NP) {
+      for (const m of ["appendChild", "insertBefore", "replaceChild"]) {
+        const orig = NP[m];
+        if (typeof orig !== "function") continue;
+        NP[m] = core.native.label(function (...args) {
+          if ((this === doc || this.ownerDocument === doc) && (this.isConnected || this === doc)) {
+            prepareInsertedNode(this, args[0]);
+          }
+          return orig.apply(this, args);
+        }, m);
+      }
+    }
+    const EP = win.Element && win.Element.prototype;
+    if (EP) {
+      for (const m of ["append", "prepend", "before", "after", "replaceWith"]) {
+        const orig = EP[m];
+        if (typeof orig !== "function") continue;
+        EP[m] = core.native.label(function (...args) {
+          if (this.ownerDocument === doc && this.isConnected) {
+            const targetParent = (m === "append" || m === "prepend") ? this : this.parentNode;
+            for (let i = 0; i < args.length; i++) {
+              if (typeof args[i] === "string" && targetParent && targetParent.nodeType === 1 && targetParent.tagName === "SCRIPT" && isInlineClassicScript(targetParent) && args[i].trim()) {
+                mark(targetParent, "__swfDone", 1);
+                args[i] = core.rewrite(args[i]);
+              } else {
+                prepareInsertedNode(targetParent, args[i]);
+              }
+            }
+          }
+          return orig.apply(this, args);
+        }, m);
+      }
+      if (typeof EP.insertAdjacentElement === "function") {
+        const origIAE = EP.insertAdjacentElement;
+        EP.insertAdjacentElement = core.native.label(function insertAdjacentElement(pos, el) {
+          if (this.ownerDocument === doc && this.isConnected && el) {
+            const p = String(pos || "").toLowerCase();
+            const targetParent = (p === "afterbegin" || p === "beforeend") ? this : this.parentNode;
+            prepareInsertedNode(targetParent, el);
+          }
+          return origIAE.call(this, pos, el);
+        }, "insertAdjacentElement");
+      }
+    }
+    const SP = win.HTMLScriptElement && win.HTMLScriptElement.prototype;
+    if (SP) {
+      const innerDesc = EP ? win.Object.getOwnPropertyDescriptor(EP, "innerHTML") : null;
+      if (innerDesc && innerDesc.get && innerDesc.set) {
+        win.Object.defineProperty(SP, "innerHTML", {
+          configurable: true,
+          enumerable: innerDesc.enumerable,
+          get: core.native.label(function () { return innerDesc.get.call(this); }, "get innerHTML"),
+          set: core.native.label(function (v) {
+            if (this.ownerDocument === doc && this.isConnected && isInlineClassicScript(this)) {
+              const s = v == null ? "" : String(v);
+              if (s.trim()) {
+                mark(this, "__swfDone", 1);
+                return innerDesc.set.call(this, core.rewrite(s));
+              }
+            }
+            return innerDesc.set.call(this, v);
+          }, "set innerHTML"),
+        });
+      }
+      if (realTextContentDesc && realTextContentDesc.get && realTextContentDesc.set) {
+        win.Object.defineProperty(SP, "textContent", {
+          configurable: true,
+          enumerable: realTextContentDesc.enumerable,
+          get: core.native.label(function () { return realTextContentDesc.get.call(this); }, "get textContent"),
+          set: core.native.label(function (v) {
+            if (this.ownerDocument === doc && this.isConnected && isInlineClassicScript(this)) {
+              const s = v == null ? "" : String(v);
+              if (s.trim()) {
+                mark(this, "__swfDone", 1);
+                return realTextContentDesc.set.call(this, core.rewrite(s));
+              }
+            }
+            return realTextContentDesc.set.call(this, v);
+          }, "set textContent"),
+        });
+      }
+      const textDesc = win.Object.getOwnPropertyDescriptor(SP, "text");
+      if (textDesc && textDesc.get && textDesc.set) {
+        win.Object.defineProperty(SP, "text", {
+          configurable: true,
+          enumerable: textDesc.enumerable,
+          get: core.native.label(function () { return textDesc.get.call(this); }, "get text"),
+          set: core.native.label(function (v) {
+            if (this.ownerDocument === doc && this.isConnected && isInlineClassicScript(this)) {
+              const s = v == null ? "" : String(v);
+              if (s.trim()) {
+                mark(this, "__swfDone", 1);
+                return textDesc.set.call(this, core.rewrite(s));
+              }
+            }
+            return textDesc.set.call(this, v);
+          }, "set text"),
+        });
+      }
+    }
+  } catch {}
 
   try {
     if (win.Navigator && win.Navigator.prototype) {

@@ -49,7 +49,14 @@ export function installShims(core) {
 
   const WIN_TRAPS = {
     location,
-    get origin() { try { return new URL(core.currentUrl()).origin; } catch { return "null"; } },
+    get origin() {
+      try {
+        const cur = core.currentUrl();
+        const o = new URL(cur).origin;
+        if (o && o !== "null") return o;
+        return new URL(core.baseUrl()).origin;
+      } catch { return "null"; }
+    },
     get top() { return sf.top; },
     get parent() { return sf.parent; },
     get self() { return sf.window; },
@@ -69,6 +76,7 @@ export function installShims(core) {
     get localStorage() { return sf.localStorage; },
     get sessionStorage() { return sf.sessionStorage; },
     get indexedDB() { return sf.indexedDB; },
+    get eval() { return sf.eval; },
   };
 
   function memberGetter(target) {
@@ -304,10 +312,11 @@ export function installShims(core) {
     const s = toCodeString(code);
     return s !== null ? core.rewrite(s) : code;
   };
+  const RealEval = win.eval;
   sf.eval = lbl(function (code) {
     const s = toCodeString(code);
     if (s === null) return code;
-    return win.eval(core.rewrite(s));
+    return RealEval(core.rewrite(s));
   }, "eval");
   const RealFunction = win.Function;
   sf.Function = lbl(function Function(...args) {

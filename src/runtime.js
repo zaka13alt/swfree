@@ -327,11 +327,17 @@ export function boot() {
   bridge.requestStream = withRedirects(bridge.requestStream.bind(bridge), true);
   core.bridge = bridge;
 
+  const parentBase = (cfg.parentBase && /^https?:/i.test(cfg.parentBase)) ? cfg.parentBase : "";
   core.currentUrl = () => currentUrlVal;
-  core.baseUrl = () => docBase || currentUrlVal;
+  core.baseUrl = () => {
+    if (docBase) return docBase;
+    if (/^https?:/i.test(currentUrlVal)) return currentUrlVal;
+    if (parentBase) return parentBase;
+    return currentUrlVal;
+  };
   core.setDocBase = (href) => {
     if (docBase) return;
-    try { const u = new URL(href, currentUrlVal); if (/^https?:$/.test(u.protocol)) docBase = u.href; } catch {}
+    try { const u = new URL(href, core.baseUrl()); if (/^https?:$/.test(u.protocol)) docBase = u.href; } catch {}
   };
 
   core.storage = installStorage(core);
@@ -470,7 +476,21 @@ export function boot() {
 
   core.makeHistory = () => {
     const push = (state, _title, url, replace) => {
-      const abs = (url != null && String(url) !== "") ? core.resolve(String(url)) : currentUrlVal;
+      let abs = currentUrlVal;
+      if (url != null && String(url) !== "") {
+        const raw = String(url);
+        if (/^blob:/i.test(raw)) return;
+        const resolved = core.resolve(raw);
+        try {
+          const uNew = new URL(resolved);
+          if (uNew.protocol !== "http:" && uNew.protocol !== "https:") return;
+          if (/^https?:/i.test(currentUrlVal)) {
+            const uCur = new URL(currentUrlVal);
+            if (uNew.origin !== uCur.origin) return;
+          }
+          abs = uNew.href;
+        } catch { return; }
+      }
       setUrl(abs, replace, state, currentDocId);
       notify();
     };
@@ -783,7 +803,7 @@ export function boot() {
         core.dom.mark(el, "__swfRealUrl", abs);
         core.dom.mark(el, "__swfRawUrl", s.rawSrc || abs);
       }
-      if (ph && ph.parentNode) ph.parentNode.replaceChild(el, ph);
+      if (ph && ph.parentNode && ph.isConnected) ph.parentNode.replaceChild(el, ph);
       else (win.document.head || win.document.documentElement).appendChild(el);
     });
   }
@@ -796,19 +816,32 @@ export function boot() {
     if (s.external && s.src) {
       const abs = core.resolve(s.src);
       const raw = s.rawSrc || abs;
-      el.textContent = rewritten + "\n//# sourceURL=" + abs;
-      if (core.dom && core.dom.mark) {
-        core.dom.mark(el, "__swfRealUrl", abs);
-        core.dom.mark(el, "__swfRawUrl", raw);
-      }
-      try { win.Object.defineProperty(el, "src", { get() { return abs; }, configurable: true }); } catch {}
-      try { const realGA = el.getAttribute; el.getAttribute = function (n) { return String(n).toLowerCase() === "src" ? raw : realGA.call(this, n); }; } catch {}
-    } else {
-      el.textContent = rewritten;
+      const code = rewritten + "\n//# sourceURL=" + abs;
+      const blobUrl = win.URL.createObjectURL(new win.Blob([code], { type: "text/javascript" }));
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          win.clearTimeout(timer);
+          try { win.URL.revokeObjectURL(blobUrl); } catch {}
+          resolve();
+        };
+        const timer = win.setTimeout(finish, 10000);
+        el.addEventListener("load", finish, { once: true });
+        el.addEventListener("error", finish, { once: true });
+        el.src = blobUrl;
+        if (core.dom && core.dom.mark) {
+          core.dom.mark(el, "__swfRealUrl", abs);
+          core.dom.mark(el, "__swfRawUrl", raw);
+        }
+        if (ph && ph.parentNode && ph.isConnected) ph.parentNode.replaceChild(el, ph);
+        else (win.document.head || win.document.documentElement).appendChild(el);
+      });
     }
-    if (ph && ph.parentNode) ph.parentNode.replaceChild(el, ph);
+    el.textContent = rewritten;
+    if (ph && ph.parentNode && ph.isConnected) ph.parentNode.replaceChild(el, ph);
     else (win.document.head || win.document.documentElement).appendChild(el);
-    if (s.external && s.src) { try { el.textContent = ""; } catch {} }
     return Promise.resolve();
   }
 
@@ -855,6 +888,10 @@ export function boot() {
   }
   function bootstrapHtml(start, nested, srcdocHtml, opaque) {
     const b = { secret, start, isTop: false, nested: !!nested, depth: (cfg.depth || 0) + 1, emulateServiceWorker: !!cfg.emulateServiceWorker };
+    if (!opaque) {
+      const pb = core.baseUrl();
+      if (pb && /^https?:/i.test(pb)) b.parentBase = pb;
+    }
     if (typeof srcdocHtml === "string") b.srcdoc = srcdocHtml;
     if (runtimeUrl && !opaque) {
       b.runtimeUrl = runtimeUrl;
