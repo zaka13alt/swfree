@@ -1,4 +1,6 @@
-# swfree
+<p align="center"><img src="example/logo.svg" width="96" height="96" alt="swfree"></p>
+
+<h1 align="center">swfree</h1>
 
 A service-worker-free proxy. It rewrites a page's JavaScript with [acorn](https://github.com/acornjs/acorn). Transports plug in through the [`proxy-transports`](https://www.npmjs.com/package/@mercuryworkshop/proxy-transports) interface, and it exposes a Scramjet-style frame creator.
 JS, HTML, and CSS are rewritten so pages don't break out

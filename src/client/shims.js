@@ -280,14 +280,37 @@ export function installShims(core) {
     if (appOnMessage) { try { appOnMessage.call(windowProxy, ev); } catch {} }
   }
   try { realAEL("message", dispatchMsg); } catch {}
-  win.addEventListener = lbl(function addEventListener(type, handler, opts) {
-    if (type === "message" && handler) { appMsgHandlers.add(handler); return; }
-    return realAEL(type, handler, opts);
-  }, "addEventListener");
-  win.removeEventListener = lbl(function removeEventListener(type, handler, opts) {
-    if (type === "message" && handler) { appMsgHandlers.delete(handler); return; }
-    return realREL(type, handler, opts);
-  }, "removeEventListener");
+  const isWinTarget = (t) => { try { return t === win || t === windowProxy || t === win.globalThis; } catch { return false; } };
+  const ETp = win.EventTarget && win.EventTarget.prototype;
+  if (ETp) {
+    const protoAEL = ETp.addEventListener;
+    const protoREL = ETp.removeEventListener;
+    ETp.addEventListener = lbl(function addEventListener(type, handler, opts) {
+      if (isWinTarget(this)) {
+        if (type === "message" && handler) { appMsgHandlers.add(handler); return; }
+        return protoAEL.call(win, type, handler, opts);
+      }
+      return protoAEL.call(this, type, handler, opts);
+    }, "addEventListener");
+    ETp.removeEventListener = lbl(function removeEventListener(type, handler, opts) {
+      if (isWinTarget(this)) {
+        if (type === "message" && handler) { appMsgHandlers.delete(handler); return; }
+        return protoREL.call(win, type, handler, opts);
+      }
+      return protoREL.call(this, type, handler, opts);
+    }, "removeEventListener");
+    try { win.Object.defineProperty(ETp.addEventListener, "length", { value: protoAEL.length, configurable: true }); } catch {}
+    try { win.Object.defineProperty(ETp.removeEventListener, "length", { value: protoREL.length, configurable: true }); } catch {}
+  } else {
+    win.addEventListener = lbl(function addEventListener(type, handler, opts) {
+      if (type === "message" && handler) { appMsgHandlers.add(handler); return; }
+      return realAEL(type, handler, opts);
+    }, "addEventListener");
+    win.removeEventListener = lbl(function removeEventListener(type, handler, opts) {
+      if (type === "message" && handler) { appMsgHandlers.delete(handler); return; }
+      return realREL(type, handler, opts);
+    }, "removeEventListener");
+  }
   try {
     Object.defineProperty(win, "onmessage", {
       configurable: true,
@@ -309,6 +332,27 @@ export function installShims(core) {
   if (typeof win.importScripts === "function") sf.importScripts = lbl(core.makeImportScripts(), "importScripts");
   sf.Request = core.makeRequest();
   if (sf.Request) lbl(sf.Request, "Request");
+
+  const hideProto = (ctor) => {
+    try {
+      const proto = ctor && ctor.prototype;
+      if (!proto) return;
+      for (const n of win.Object.getOwnPropertyNames(proto)) {
+        if (n === "constructor") continue;
+        const d = win.Object.getOwnPropertyDescriptor(proto, n);
+        if (!d) continue;
+        if (typeof d.value === "function") lbl(d.value, n);
+        if (typeof d.get === "function") lbl(d.get, n);
+        if (typeof d.set === "function") lbl(d.set, n);
+      }
+    } catch {}
+  };
+  hideProto(sf.XMLHttpRequest);
+  hideProto(sf.WebSocket);
+  hideProto(sf.EventSource);
+  hideProto(sf.Worker);
+  hideProto(sf.SharedWorker);
+  hideProto(sf.Request);
 
   sf.history = core.makeHistory();
 

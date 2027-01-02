@@ -886,6 +886,7 @@ export function installDom(core) {
     try {
       if (cw.__swfRealmPatched || cw.__$swf) return;
       win.Object.defineProperty(cw, "__swfRealmPatched", { value: 1, enumerable: false, configurable: true });
+      if (core.native && core.native.patchRealm) core.native.patchRealm(cw);
       if (core.patchHistory) core.patchHistory(cw);
       if (core.sf && core.sf.fetch) cw.fetch = core.sf.fetch;
       if (core.sf && core.sf.Request) cw.Request = core.sf.Request;

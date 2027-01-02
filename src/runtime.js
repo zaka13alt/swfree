@@ -989,6 +989,8 @@ export function boot() {
   const dom = installDom(core);
   core.dom = dom;
   core.processTree = dom.processTree;
+  try { native.hideLeaks(win); } catch {}
+  try { native.normalizeStructure(); } catch {}
 
   try {
     if (win.CustomElementRegistry && win.CustomElementRegistry.prototype) {
