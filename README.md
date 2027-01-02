@@ -1,4 +1,4 @@
-<p align="center"><img src="example/logo.svg" width="96" height="96" alt="swfree"></p>
+<p align="center"><img src="example/logo.png" width="96" height="96" alt="swfree"></p>
 
 <h1 align="center">swfree</h1>
 
