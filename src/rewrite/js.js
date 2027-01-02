@@ -307,6 +307,24 @@ export function rewriteJs(code, opts = {}) {
       return;
     }
 
+    if (
+      node.type === "CallExpression" &&
+      !node.optional &&
+      node.callee.type === "MemberExpression" &&
+      !node.callee.optional &&
+      node.callee.object.type !== "Super" &&
+      memberName(node.callee) === "postMessage"
+    ) {
+      const obj = node.callee.object;
+      let pi = node.callee.end;
+      while (pi < node.end && code[pi] !== "(") pi++;
+      if (pi < node.end) {
+        addEdit(node.start, node.start, NS + ".pmSend(", 0);
+        addEdit(obj.end, pi + 1, ", ", 1);
+      }
+      return;
+    }
+
     if (node.type === "Property" && node.shorthand && node.kind === "init" && parent && parent.type === "ObjectExpression" && node.value && node.value.type === "Identifier") {
       const name = node.value.name;
       if (Object.prototype.hasOwnProperty.call(IDENT_MAP, name) && !declared(name)) {

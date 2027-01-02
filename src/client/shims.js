@@ -200,6 +200,24 @@ export function installShims(core) {
     return forceStar(win.postMessage, win, message, targetOrigin, transfer);
   }, "postMessage");
 
+  sf.pmSend = function pmSend(target, ...args) {
+    if (!target || typeof target.postMessage !== "function") {
+      if (target === undefined) return sf.postMessage(...args);
+      return;
+    }
+    try {
+      const a = args[1];
+      if (typeof a === "string") return target.postMessage(args[0], "*", args[2]);
+      if (a && typeof a === "object" && !Array.isArray(a) && ("targetOrigin" in a || "transfer" in a || "includeUserActivation" in a)) {
+        const opts = {};
+        for (const k in a) { try { opts[k] = a[k]; } catch {} }
+        opts.targetOrigin = "*";
+        return target.postMessage(args[0], opts);
+      }
+    } catch {}
+    return target.postMessage(...args);
+  };
+
   try {
     const WP = win.Window && win.Window.prototype;
     if (WP && !WP.__swfPM) {
